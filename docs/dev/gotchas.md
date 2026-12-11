@@ -93,15 +93,48 @@ Compose note: recreating `ta-server` (netns owner) requires
 `up -d --force-recreate entity-host caddy` — plain `restart` fails with
 "No such container" (followers pin the old container id).
 
-## Guard: PQC signing path is gated by our own pins, not the ecosystem
+## Guard: PQC signing path is gated by our own allowlist, not the ecosystem
 ML-DSA in JOSE is standardized (RFC 9964, May 2026) and available end-to-end:
-Node 24 signs it natively (OpenSSL 3.5), `jose` npm supports it since **v6.1.0**,
-and go-oidfed ships it today. What blocks us: we pin `jose` **^5.x** and
-`packages/oidf-verify` hard-codes `algorithms:["ES256"]`. Widen the allowlist
+Node 24 signs it natively (OpenSSL 3.5), `jose` supports it since **v6.1.0**
+(we are on ^6.2.8), and go-oidfed ships it today. What still blocks us is our
+own closed allowlist: `SUPPORTED_JWS_ALGS` is `ES256/ES384/ES512` in both
+`@letsfederate/kms` and `packages/oidf-verify` (kept in step by hand). Widen it
 deliberately (parameterize), never by key-type inference. Related: host `curl`
 links OpenSSL 3.0 and **cannot** negotiate ML-KEM — probe the PQC edge with
 Node 24 or an OpenSSL 3.5 container, not curl. Cross-stack detail:
 `docs/analysis/go-oidfed-interop-pqc-2026-08.html`.
+
+## Guard: rootless Docker maps container root to you
+Under rootless Docker, root inside a container is your host user, and
+`docker run -u <uid>` lands on an unprivileged sub-uid that cannot write your
+bind mounts (`can't create /keys/.pass: Permission denied`). Anything that
+writes to a bind mount must pick the user by daemon mode: `0:0` when
+`docker info` reports `name=rootless`, `$(id -u):$(id -g)` otherwise. See
+`containerUser()` in `packages/fedmgr/src/ca.ts` and `KEYGEN_USER` in
+`deploy/lab/up.sh`. Test a fresh clone under the same daemon mode as the user.
+
+## Guard: workflows can fail before they run
+GitHub refuses some invalid workflows at load time. Example: `secrets.*` in a
+step-level `if:` (gate on a job-level `env` flag instead). The run then shows an
+instant failure "because of a workflow file issue", with no logs. A workflow
+that calls a deleted script fails the same way every time. Both stayed red on
+the old branch for months. Run `actionlint .github/workflows/*.yml` before
+pushing any workflow change, and look at the run list after each push.
+
+## Guard: gitleaks allowlists are path-anchored
+`.gitleaks.toml` allowlists are per rule and per path, anchored at the repo
+root (`^docs/history/evidence/...`). Scan from inside the tree
+(`gitleaks dir .`); scanning by absolute path matches none of them and reports
+thousands of false leaks. Never widen an allowlist to a whole rule. The
+evidence JWS are public signed statements, and a `"d"` scan confirms that no
+private JWK is present.
+
+## Guard: archived evidence must verify as of its run time
+Entity statements live 7 days and trust marks 24 hours, so a bundle verified
+"now" fails within a day. Verifiers that replay evidence pass `currentDate`
+(the run's own time) to `@letsfederate/oidf-verify`, as
+`scripts/isc-speedrun/verify.mjs` does. jose does not reject a future `iat`, so
+don't write tests that expect it to.
 
 ## Commits
 Author is **Chris Phillips only** — no `Co-Authored-By` / tool trailers.

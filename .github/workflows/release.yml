@@ -60,12 +60,28 @@ jobs:
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"
           cache: npm
+
+      - name: Require npm >= 11.5.1 (trusted publishing)
+        run: |
+          set -euo pipefail
+          need=11.5.1
+          have=$(npm -v)
+          if [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n1)" != "$need" ]; then
+            echo "npm $have is too old; trusted publishing (OIDC) needs >= $need" >&2
+            exit 1
+          fi
+          echo "npm $have satisfies >= $need"
+
       - run: npm ci
       - run: npm run build -ws --if-present
       - run: npm test
 
       - name: Publish released packages (libraries first, then the CLI)
         env:
+          # Publishing is npm trusted publishing (OIDC): the id-token below is
+          # the credential, so NPM_TOKEN is intentionally UNSET and this env is
+          # only a bootstrap fallback. No npm token is stored on GitHub; if the
+          # secret is absent npm authenticates via OIDC, which is the norm here.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           PATHS_RELEASED: ${{ needs.release-please.outputs.paths_released }}
         run: |
