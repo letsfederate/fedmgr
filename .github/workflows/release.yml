@@ -78,6 +78,10 @@ jobs:
 
       - name: Publish released packages (libraries first, then the CLI)
         env:
+          # Publishing is npm trusted publishing (OIDC): the id-token below is
+          # the credential, so NPM_TOKEN is intentionally UNSET and this env is
+          # only a bootstrap fallback. No npm token is stored on GitHub; if the
+          # secret is absent npm authenticates via OIDC, which is the norm here.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           PATHS_RELEASED: ${{ needs.release-please.outputs.paths_released }}
         run: |
