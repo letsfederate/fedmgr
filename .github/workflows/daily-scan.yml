@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read             # upload-sarif reads the run's Action metadata
   issues: write             # open issues for new CVEs
   security-events: write    # upload SARIF
 
