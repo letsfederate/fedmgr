@@ -64,10 +64,13 @@ main (protected)
 
 ## Main branch protection (required settings)
 
-Configure on `letsfederate/fedmgr` → Settings → Branches → `main`:
+Protection is applied **at go-public**, not before: the free org plan allows no
+rulesets or branch protection on a private repo. It is applied from the
+workbench as rulesets (`ops/go-public/*.json`), not hand-configured in the UI.
 
-- **Require a pull request before merging** — 1+ approval; dismiss stale
-  approvals on new commits.
+- **Require a pull request before merging** — **0 approvals** while there is a
+  single maintainer (a self-approval is impossible, so requiring one would block
+  every merge). Raise to 1 once there is a second maintainer.
 - **Require status checks to pass** — mark `ci` (build + `npm test` + the
   repo-structure guards) and the container/SSC checks as required. The
   structure guards (`npm run test:structure`) encode the invariants — packages
@@ -100,6 +103,17 @@ container images via `containers.yml`, never npm). **Land docs/chore/test PRs
 freely** (they don't produce a release), and **merge the release PR when you
 want a release**. Batching capability PRs into one release is simply leaving
 the release PR open while they land.
+
+## Publishing
+
+npm publishing uses **trusted publishing (OIDC)** — the release workflow
+authenticates to npm with a short-lived OIDC id-token, not a stored secret.
+**No `NPM_TOKEN` is stored on GitHub.** Because trusted publishing can only be
+configured on a package that already exists, the go-public sequence first stages
+**`0.0.0` placeholders** for each published package (from the workbench, with a
+short-lived token), then configures trusted publishing per package; real
+versions follow via the release PR. Provenance additionally requires a public
+repo, so no real release happens before go-public.
 
 ## Author identity
 
