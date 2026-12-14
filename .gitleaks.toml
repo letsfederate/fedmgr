@@ -1,0 +1,16 @@
+# gitleaks config: the default ruleset plus narrow, per-file allowlists.
+[extend]
+useDefault = true
+
+# A test fixture: a hand-made, deliberately tampered entity statement that the
+# chain verifier must reject. Public claims, fake signature, no key material.
+[[allowlists]]
+description = "ta-server chain-verifier test: tampered JWS fixture"
+targetRules = ["jwt"]
+paths = ['''^services/ta-server/test/chain-verifier\.test\.mjs$''']
+
+# Documentation placeholder: `<ta.pub.jwk>` stands for a public JWK.
+[[allowlists]]
+description = "waypoint README: WAYPOINT_ANCHOR_JWKS example with a placeholder"
+targetRules = ["generic-api-key"]
+paths = ['''^services/waypoint/README\.md$''']

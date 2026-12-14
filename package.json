@@ -1,0 +1,60 @@
+{
+  "name": "fedmgr",
+  "version": "1.0.0",
+  "private": true,
+  "description": "fedmgr — OpenID Federation trust backplane for MCP. Private workspace root; the published front door is @letsfederate/fedmgr (packages/fedmgr).",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "site"
+  ],
+  "scripts": {
+    "build": "npm run build -ws --if-present",
+    "test": "npm run test:structure && npm run test -ws --if-present",
+    "test:structure": "node --test test/*.test.mjs",
+    "test:packages": "npm run test -ws --if-present",
+    "docs": "node tools/docs-serve.mjs",
+    "scan": "SSC/scripts/scan-all.sh",
+    "sbom": "SSC/scripts/generate-sbom.sh",
+    "lab:up": "docker compose -f deploy/lab/docker-compose.yml up --build",
+    "lab:down": "docker compose -f deploy/lab/docker-compose.yml down",
+    "tmi:keys:init": "bash scripts/tmi-keys-init.sh",
+    "tmi:dev": "npm run dev -w @letsfederate/tmi-server",
+    "tmi:start": "bash scripts/tmi-decrypt.sh --start",
+    "ta:keys:init": "bash scripts/tmi-keys-init.sh services/ta-server/keys",
+    "ta:dev": "npm run dev -w @letsfederate/ta-server",
+    "mcp:dev": "npm run dev -w @letsfederate/fedmgr-mcp",
+    "mcp:start": "npm run start -w @letsfederate/fedmgr-mcp"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/letsfederate/fedmgr.git"
+  },
+  "author": "Chris Phillips",
+  "license": "Apache-2.0",
+  "bugs": {
+    "url": "https://github.com/letsfederate/fedmgr/issues"
+  },
+  "homepage": "https://github.com/letsfederate/fedmgr#readme",
+  "devDependencies": {
+    "marked": "15.0.12"
+  },
+  "overrides": {
+    "serialize-javascript": "^7.0.4",
+    "fast-uri": "^3.1.9",
+    "ip-address": "^10.3.1",
+    "hono": "^4.12.25",
+    "tar": "^8.1.5",
+    "cross-spawn": "^7.1.2",
+    "proxy-addr": "^2.0.8",
+    "express": {
+      "path-to-regexp": "^0.1.13"
+    },
+    "router": {
+      "path-to-regexp": "^8.4.0"
+    }
+  },
+  "engines": {
+    "node": ">=24.0.0 <27.0.0"
+  }
+}
