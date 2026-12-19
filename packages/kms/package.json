@@ -1,6 +1,6 @@
 {
   "name": "@letsfederate/kms",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Pluggable KMS interface for letsfederate — SoftKMS (step CLI JWK) and PKCS#11 providers",
   "type": "module",
   "main": "dist/index.js",

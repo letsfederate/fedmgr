@@ -1,6 +1,6 @@
 {
   "name": "@letsfederate/oidf-verify",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "OpenID Federation §10 trust-chain and trust-mark verification — pinned anchors, key-binding, no jku trust",
   "type": "module",
   "main": "dist/index.js",

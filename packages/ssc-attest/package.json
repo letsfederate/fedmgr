@@ -1,6 +1,6 @@
 {
   "name": "@letsfederate/ssc-attest",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Signed supply-chain trust evidence — binds artifact digest + SBOM + scan verdict + zero-HIGH/CRITICAL gate into one in-toto statement",
   "type": "module",
   "main": "dist/index.js",
