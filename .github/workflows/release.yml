@@ -17,6 +17,7 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch: {}   # manual publish of the current versions (recovery / re-publish)
 
 concurrency:
   group: release
@@ -48,7 +49,7 @@ jobs:
   publish:
     name: Publish to npm
     needs: release-please
-    if: needs.release-please.outputs.releases_created == 'true'
+    if: needs.release-please.outputs.releases_created == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -78,19 +79,32 @@ jobs:
 
       - name: Publish released packages (libraries first, then the CLI)
         env:
-          # Publishing is npm trusted publishing (OIDC): the id-token below is
-          # the credential, so NPM_TOKEN is intentionally UNSET and this env is
-          # only a bootstrap fallback. No npm token is stored on GitHub; if the
-          # secret is absent npm authenticates via OIDC, which is the norm here.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # npm trusted publishing (OIDC): the id-token: write above is the ONLY
+          # credential. Do NOT set NODE_AUTH_TOKEN here — defining it at all
+          # (even empty, e.g. from an absent NPM_TOKEN secret) makes setup-node
+          # write a token-auth .npmrc and npm fails with ENEEDAUTH instead of
+          # using OIDC. No npm token is stored on GitHub.
+          EVENT_NAME: ${{ github.event_name }}
           PATHS_RELEASED: ${{ needs.release-please.outputs.paths_released }}
         run: |
           set -euo pipefail
-          echo "released: $PATHS_RELEASED"
-          for p in packages/kms packages/obs packages/oidf-verify packages/ssc-attest packages/fedmgr; do
-            if jq -e --arg p "$p" 'index($p) != null' <<<"$PATHS_RELEASED" >/dev/null; then
-              echo "::group::npm publish $p"
-              npm publish --workspace "$p" --provenance --access public
-              echo "::endgroup::"
-            fi
+          all="packages/kms packages/obs packages/oidf-verify packages/ssc-attest packages/fedmgr"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            # Manual run: publish every package at its current version
+            # (recovery / re-publish of an already-tagged release).
+            targets="$all"
+          else
+            # Release run: publish only the packages release-please just tagged.
+            echo "released: $PATHS_RELEASED"
+            targets=""
+            for p in $all; do
+              if jq -e --arg p "$p" 'index($p) != null' <<<"$PATHS_RELEASED" >/dev/null; then
+                targets="$targets $p"
+              fi
+            done
+          fi
+          for p in $targets; do
+            echo "::group::npm publish $p"
+            npm publish --workspace "$p" --provenance --access public
+            echo "::endgroup::"
           done
