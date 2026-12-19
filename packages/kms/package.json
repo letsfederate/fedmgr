@@ -25,6 +25,20 @@
     "url": "https://github.com/letsfederate/fedmgr.git",
     "directory": "packages/kms"
   },
+  "homepage": "https://github.com/letsfederate/fedmgr/tree/main/packages/kms#readme",
+  "bugs": {
+    "url": "https://github.com/letsfederate/fedmgr/issues"
+  },
+  "author": "Chris Phillips",
+  "keywords": [
+    "kms",
+    "jwk",
+    "pkcs11",
+    "signing",
+    "key-management",
+    "openid-federation",
+    "letsfederate"
+  ],
   "scripts": {
     "build": "tsc -b",
     "test": "node --test test/*.test.mjs",

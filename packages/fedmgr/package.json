@@ -30,6 +30,20 @@
     "url": "https://github.com/letsfederate/fedmgr.git",
     "directory": "packages/fedmgr"
   },
+  "homepage": "https://github.com/letsfederate/fedmgr/tree/main/packages/fedmgr#readme",
+  "bugs": {
+    "url": "https://github.com/letsfederate/fedmgr/issues"
+  },
+  "author": "Chris Phillips",
+  "keywords": [
+    "mcp",
+    "openid-federation",
+    "trust",
+    "trustmark",
+    "cli",
+    "federation",
+    "letsfederate"
+  ],
   "scripts": {
     "build": "tsc -b",
     "dev": "tsx src/bin.ts",

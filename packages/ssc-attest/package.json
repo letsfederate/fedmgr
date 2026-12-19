@@ -25,6 +25,19 @@
     "url": "https://github.com/letsfederate/fedmgr.git",
     "directory": "packages/ssc-attest"
   },
+  "homepage": "https://github.com/letsfederate/fedmgr/tree/main/packages/ssc-attest#readme",
+  "bugs": {
+    "url": "https://github.com/letsfederate/fedmgr/issues"
+  },
+  "author": "Chris Phillips",
+  "keywords": [
+    "supply-chain-security",
+    "in-toto",
+    "attestation",
+    "sbom",
+    "provenance",
+    "letsfederate"
+  ],
   "scripts": {
     "build": "tsc -b",
     "test": "node --test test/*.test.mjs",
