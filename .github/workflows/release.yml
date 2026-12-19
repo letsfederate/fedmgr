@@ -80,10 +80,10 @@ jobs:
       - name: Publish released packages (libraries first, then the CLI)
         env:
           # npm trusted publishing (OIDC): the id-token: write above is the ONLY
-          # credential. Do NOT set NODE_AUTH_TOKEN here — defining it at all
-          # (even empty, e.g. from an absent NPM_TOKEN secret) makes setup-node
-          # write a token-auth .npmrc and npm fails with ENEEDAUTH instead of
-          # using OIDC. No npm token is stored on GitHub.
+          # credential, and EACH package needs a matching trusted publisher on
+          # npmjs (repo letsfederate/fedmgr, workflow release.yml, no environment);
+          # a package without one can't mint a token and fails with ENEEDAUTH.
+          # Do NOT set NODE_AUTH_TOKEN here: no npm token is stored on GitHub.
           EVENT_NAME: ${{ github.event_name }}
           PATHS_RELEASED: ${{ needs.release-please.outputs.paths_released }}
         run: |
@@ -104,6 +104,17 @@ jobs:
             done
           fi
           for p in $targets; do
+            name=$(node -p "require('./$p/package.json').name")
+            ver=$(node -p "require('./$p/package.json').version")
+            # Skip any version already on npm so re-runs are idempotent: a
+            # half-finished release can be re-published without erroring on the
+            # packages that already landed. curl sidesteps npm's always-auth.
+            enc="${name/\//%2f}"
+            if curl -fsS "https://registry.npmjs.org/$enc" 2>/dev/null \
+                 | jq -e --arg v "$ver" '.versions[$v] != null' >/dev/null 2>&1; then
+              echo "skip $name@$ver (already published)"
+              continue
+            fi
             echo "::group::npm publish $p"
             npm publish --workspace "$p" --provenance --access public
             echo "::endgroup::"
