@@ -189,6 +189,9 @@ function jwsAlgForJwk(jwk: JWK): string {
       return "RS256";
     case "OKP":
       return "EdDSA";
+    case "AKP":
+      // ML-DSA keys always carry their alg (RFC 9964); never guess a parameter set.
+      throw new Error("AKP (ML-DSA) JWK has no alg — cannot infer the parameter set");
     default:
       throw new Error(`cannot infer JWS algorithm for kty=${String(jwk.kty)}`);
   }
