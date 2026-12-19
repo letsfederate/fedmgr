@@ -1,6 +1,6 @@
 {
   "name": "@letsfederate/obs",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "fedmgr observability core — structured/syslog dual-format logging (LOG_LEVEL) + OpenTelemetry-API spans named for trust operations. Near-zero cost, no forced exporter.",
   "type": "module",
   "main": "dist/index.js",

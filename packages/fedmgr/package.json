@@ -1,6 +1,6 @@
 {
   "name": "@letsfederate/fedmgr",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "fedmgr — one front door for MCP trust: init a local trust ecosystem, manage keys, issue trustmarks, attest OCI artifacts, and search a federation.",
   "type": "module",
   "main": "dist/index.js",
@@ -53,10 +53,10 @@
     "pretest": "npm run build --silent"
   },
   "dependencies": {
-    "@letsfederate/kms": "^0.0.1",
-    "@letsfederate/obs": "^0.0.1",
-    "@letsfederate/oidf-verify": "^0.0.1",
-    "@letsfederate/ssc-attest": "^0.0.1",
+    "@letsfederate/kms": "^0.0.2",
+    "@letsfederate/obs": "^0.0.2",
+    "@letsfederate/oidf-verify": "^0.0.2",
+    "@letsfederate/ssc-attest": "^0.0.2",
     "commander": "^12.0.0",
     "jose": "^6.2.8"
   },
