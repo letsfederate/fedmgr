@@ -24,6 +24,19 @@
     "url": "https://github.com/letsfederate/fedmgr.git",
     "directory": "packages/obs"
   },
+  "homepage": "https://github.com/letsfederate/fedmgr/tree/main/packages/obs#readme",
+  "bugs": {
+    "url": "https://github.com/letsfederate/fedmgr/issues"
+  },
+  "author": "Chris Phillips",
+  "keywords": [
+    "observability",
+    "logging",
+    "opentelemetry",
+    "tracing",
+    "openid-federation",
+    "letsfederate"
+  ],
   "scripts": {
     "build": "tsc -b",
     "test": "node --test test/*.test.mjs",

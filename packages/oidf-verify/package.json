@@ -25,6 +25,20 @@
     "url": "https://github.com/letsfederate/fedmgr.git",
     "directory": "packages/oidf-verify"
   },
+  "homepage": "https://github.com/letsfederate/fedmgr/tree/main/packages/oidf-verify#readme",
+  "bugs": {
+    "url": "https://github.com/letsfederate/fedmgr/issues"
+  },
+  "author": "Chris Phillips",
+  "keywords": [
+    "openid-federation",
+    "trust-chain",
+    "trust-mark",
+    "verification",
+    "jose",
+    "jwt",
+    "letsfederate"
+  ],
   "scripts": {
     "build": "tsc -b",
     "test": "node --test test/*.test.mjs",
