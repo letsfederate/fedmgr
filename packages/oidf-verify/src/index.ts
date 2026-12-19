@@ -12,6 +12,10 @@ export {
   verifyTrustMark,
   fetchAnchorDescriptor,
   resolvePinnedAnchor,
+  chainPosture,
+  CLASSIC_JWS_ALGS,
+  PQC_JWS_ALGS,
+  DEFAULT_JWS_ALGS,
 } from "./verify.js";
 export type {
   PinnedAnchor,
@@ -20,4 +24,6 @@ export type {
   VerifyTrustMarkOptions,
   TrustMarkResult,
   ResolveAnchorOptions,
+  SignatureRecord,
+  ChainPosture,
 } from "./verify.js";

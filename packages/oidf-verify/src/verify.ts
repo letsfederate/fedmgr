@@ -20,7 +20,7 @@
  * should pass an SSRF-guarding fetch (e.g. wrapping @letsfederate/kms
  * assertSafeUrl); the structural guard here only rejects non-http(s) URLs.
  */
-import { jwtVerify, decodeJwt, importJWK, calculateJwkThumbprint, type JWK } from "jose";
+import { jwtVerify, decodeJwt, decodeProtectedHeader, importJWK, calculateJwkThumbprint, type JWK } from "jose";
 
 const ENTITY_TYP = "entity-statement+jwt";
 const TRUST_MARK_TYP = "trust-mark+jwt";
@@ -33,7 +33,27 @@ export interface PinnedAnchor {
   jwks: { keys: JWK[] };
   /** Optional: `type → [authorized issuer ids]`. If absent, read from the anchor EC. */
   trustMarkIssuers?: Record<string, string[]>;
+  /**
+   * Optional per-anchor algorithm policy. When set, EVERY signature on a chain
+   * that terminates at this anchor (leaf Entity Configuration, each
+   * Subordinate Statement, and trust marks resolved through it) must use one
+   * of these algs. This is what makes a "PQC anchor" mean a PQC chain:
+   * without it, an ML-DSA anchor happily vouches for an ES256 intermediate.
+   * E.g. `PQC_JWS_ALGS` for a post-quantum-only trust anchor.
+   */
+  algorithms?: string[];
 }
+
+/** One verified signature on a chain, in verification order (leaf first). */
+export interface SignatureRecord {
+  kind: "entity-configuration" | "subordinate-statement" | "trust-mark";
+  iss: string;
+  sub: string;
+  alg: string;
+}
+
+/** Quantum posture of a verified chain: what its WEAKEST signature allows. */
+export type ChainPosture = "classic" | "pqc" | "mixed";
 
 export interface VerifyChainOptions {
   /** Anchors trusted by out-of-band pinned keys. Empty = nothing is trusted. */
@@ -52,6 +72,13 @@ export interface VerifyChainOptions {
   maxDepth?: number;
   /** Optional SSRF guard applied to every fetched URL. Throws to reject. */
   assertUrl?: (url: string) => void;
+  /**
+   * Relying-party JWS alg allowlist (default: DEFAULT_JWS_ALGS = classic ∪
+   * ML-DSA). Pass CLASSIC_JWS_ALGS to emulate a legacy verifier, or
+   * PQC_JWS_ALGS to refuse every classic signature. Per-anchor
+   * `PinnedAnchor.algorithms` narrows this further for chains to that anchor.
+   */
+  algorithms?: string[];
 }
 
 /** Time reference for exp/nbf checks. */
@@ -76,6 +103,10 @@ export interface ChainResult {
   anchor?: PinnedAnchor;
   /** entityId → verified federation jwks, for each entity whose EC was verified. */
   verifiedKeys?: Record<string, { keys: JWK[] }>;
+  /** Every signature verified on the chosen path, leaf first (VALID only). */
+  signatures?: SignatureRecord[];
+  /** classic / pqc / mixed — the chain is only as strong as its weakest hop. */
+  posture?: ChainPosture;
 }
 
 export interface VerifyTrustMarkOptions {
@@ -88,6 +119,8 @@ export interface VerifyTrustMarkOptions {
   assertUrl?: (url: string) => void;
   /** Relying-party policy: if set, the mark's type must be one of these. */
   requiredTypes?: string[];
+  /** Relying-party JWS alg allowlist (see VerifyChainOptions.algorithms). */
+  algorithms?: string[];
 }
 
 export interface TrustMarkResult {
@@ -99,6 +132,8 @@ export interface TrustMarkResult {
   legacyClaim?: boolean;
   trustAnchor?: string;
   message: string;
+  /** The mark's own signature alg (VALID only). */
+  alg?: string;
 }
 
 const norm = (id: string): string => id.replace(/\/$/, "");
@@ -132,44 +167,82 @@ class VerifyError extends Error {
 }
 
 /**
- * Closed JWS alg set accepted by this verifier (EC family only — go-oidfed's
- * lighthouse signs ES512 by default, our lab historically ES256). The alg for
- * each candidate key is derived from the key itself, never from the JWS header
- * alone; the allowlist is enforced again by jose at verification time.
- * Mirrors SUPPORTED_JWS_ALGS in @letsfederate/kms — kept local so this
- * package stays dependency-free.
+ * JWS alg sets accepted by this verifier. Mirrors CLASSIC_JWS_ALGS /
+ * PQC_JWS_ALGS in @letsfederate/kms — kept local so this package stays
+ * dependency-free. The alg for each candidate key is derived from the key
+ * itself, never from the JWS header alone; the header alg must ALSO be in the
+ * relying party's allowlist and equal the key's alg, and jose enforces it
+ * again at verification time.
  */
-const SUPPORTED_JWS_ALGS = ["ES256", "ES384", "ES512"];
+export const CLASSIC_JWS_ALGS: readonly string[] = ["ES256", "ES384", "ES512"];
+/** Pure ML-DSA (FIPS 204, RFC 9964 JOSE registration; JWK kty "AKP"). */
+export const PQC_JWS_ALGS: readonly string[] = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
+/** Default allowlist: accepting a stronger alg is never a downgrade. */
+export const DEFAULT_JWS_ALGS: readonly string[] = [...CLASSIC_JWS_ALGS, ...PQC_JWS_ALGS];
+
 const EC_CRV_TO_ALG: Record<string, string> = {
   "P-256": "ES256",
   "P-384": "ES384",
   "P-521": "ES512",
 };
 
-/** alg for a candidate JWK: its own `alg` if supported, else from its curve. */
-function algForCandidateJwk(jwk: JWK): string | undefined {
-  if (jwk.alg) return SUPPORTED_JWS_ALGS.includes(jwk.alg) ? jwk.alg : undefined;
-  return jwk.kty === "EC" && jwk.crv ? EC_CRV_TO_ALG[jwk.crv] : undefined;
+/** Classify a chain by the algorithms that signed it. */
+export function chainPosture(signatures: SignatureRecord[]): ChainPosture {
+  const pq = signatures.filter((s) => PQC_JWS_ALGS.includes(s.alg)).length;
+  if (pq === 0) return "classic";
+  return pq === signatures.length ? "pqc" : "mixed";
+}
+
+/**
+ * alg for a candidate JWK, or undefined when the key can't verify anything
+ * under `allowed`: its own `alg` if allowed and coherent with its kty,
+ * else (EC only) from its curve. ML-DSA keys always carry `alg` (RFC 9964).
+ */
+function algForCandidateJwk(jwk: JWK, allowed: readonly string[]): string | undefined {
+  let alg: string | undefined;
+  if (jwk.alg) {
+    const pq = PQC_JWS_ALGS.includes(jwk.alg);
+    if (pq && jwk.kty !== "AKP") return undefined;
+    if (!pq && jwk.kty !== "EC") return undefined;
+    if (jwk.kty === "EC" && jwk.crv && EC_CRV_TO_ALG[jwk.crv] !== jwk.alg) return undefined;
+    alg = jwk.alg;
+  } else {
+    alg = jwk.kty === "EC" && jwk.crv ? EC_CRV_TO_ALG[jwk.crv] : undefined;
+  }
+  return alg && allowed.includes(alg) ? alg : undefined;
 }
 
 /**
  * Verify a compact JWS against a set of candidate JWKs.
- * Returns the payload and the JWK that verified it. A key that fails only on
- * SIGNATURE is skipped; a key that matches but yields an invalid claim (expiry,
- * typ, iss…) fails immediately with that reason (so we don't mask an expired but
- * correctly-signed token as "signature failed").
+ * Returns the payload, the JWK that verified it and its alg. Only keys whose
+ * own alg equals the header alg are candidates (so a hybrid jwks holding both
+ * an EC and an ML-DSA key verifies either signature regardless of key order).
+ * A key that fails only on SIGNATURE is skipped; a key that matches but
+ * yields an invalid claim (expiry, typ, iss…) fails immediately with that
+ * reason (so we don't mask an expired but correctly-signed token as
+ * "signature failed").
  */
 async function verifyAgainstJwks(
   jws: string,
   jwks: { keys: JWK[] } | undefined,
-  opts: { typ?: string; clock: Clock },
-): Promise<{ payload: Record<string, unknown>; jwk: JWK }> {
+  opts: { typ?: string; clock: Clock; algorithms?: readonly string[] },
+): Promise<{ payload: Record<string, unknown>; jwk: JWK; alg: string }> {
+  const allowed = opts.algorithms ?? DEFAULT_JWS_ALGS;
   const keys = jwks?.keys ?? [];
   if (keys.length === 0) throw new VerifyError("no candidate keys");
+  let headerAlg: string;
+  try {
+    headerAlg = String(decodeProtectedHeader(jws).alg);
+  } catch {
+    throw new VerifyError("token rejected: malformed JWS header");
+  }
+  if (!allowed.includes(headerAlg)) {
+    throw new VerifyError(`token rejected: alg ${headerAlg} is not allowed (allowed: ${allowed.join(", ")})`);
+  }
   let sawMismatch = false;
   for (const jwk of keys) {
-    const alg = algForCandidateJwk(jwk);
-    if (!alg) continue; // key outside the supported EC family — never a verifier
+    const alg = algForCandidateJwk(jwk, allowed);
+    if (!alg || alg !== headerAlg) continue; // not a verifier for this signature
     let key: Awaited<ReturnType<typeof importJWK>>;
     try {
       key = await importJWK(jwk, alg);
@@ -178,12 +251,12 @@ async function verifyAgainstJwks(
     }
     try {
       const { payload } = await jwtVerify(jws, key, {
-        algorithms: SUPPORTED_JWS_ALGS,
+        algorithms: [alg],
         clockTolerance: opts.clock.tolerance,
         ...(opts.clock.currentDate ? { currentDate: opts.clock.currentDate } : {}),
         ...(opts.typ ? { typ: opts.typ } : {}),
       });
-      return { payload: payload as Record<string, unknown>, jwk };
+      return { payload: payload as Record<string, unknown>, jwk, alg };
     } catch (err) {
       if (isSignatureMismatch(err)) {
         sawMismatch = true;
@@ -196,6 +269,17 @@ async function verifyAgainstJwks(
     }
   }
   throw new VerifyError(sawMismatch ? "signature verification failed" : "no usable key");
+}
+
+/** Throws unless every signature satisfies the anchor's algorithm policy. */
+function assertAnchorPolicy(anchor: PinnedAnchor, sigs: SignatureRecord[]): void {
+  if (!anchor.algorithms) return;
+  const bad = sigs.find((x) => !anchor.algorithms!.includes(x.alg));
+  if (bad) {
+    throw new VerifyError(
+      `anchor ${anchor.entityId} requires ${anchor.algorithms.join("/")} but the ${bad.kind} ${bad.iss} → ${bad.sub} is signed ${bad.alg}`,
+    );
+  }
 }
 
 const thumb = (jwk: JWK): Promise<string> => calculateJwkThumbprint(jwk);
@@ -219,6 +303,8 @@ interface VerifiedConfig {
   jwks: { keys: JWK[] };
   /** The key that signed this entity's self-signed configuration. */
   signingJwk: JWK;
+  /** The alg of that signature. */
+  alg: string;
 }
 
 /**
@@ -231,6 +317,7 @@ async function verifyEntityConfig(
   fetchFn: typeof fetch,
   clock: Clock,
   assertUrl: (u: string) => void,
+  algorithms: readonly string[],
 ): Promise<VerifiedConfig> {
   const url = `${norm(entityId)}${WELL_KNOWN}`;
   assertUrl(url);
@@ -244,13 +331,13 @@ async function verifyEntityConfig(
     throw new VerifyError(`entity configuration for ${entityId} is not a JWT`);
   }
   const jwks = unverified["jwks"] as { keys: JWK[] } | undefined;
-  const { payload, jwk } = await verifyAgainstJwks(jwt, jwks, { typ: ENTITY_TYP, clock });
+  const { payload, jwk, alg } = await verifyAgainstJwks(jwt, jwks, { typ: ENTITY_TYP, clock, algorithms });
   if (payload["iss"] !== entityId || payload["sub"] !== entityId) {
     throw new VerifyError(
       `entity configuration for ${entityId} has iss/sub mismatch (iss=${String(payload["iss"])}, sub=${String(payload["sub"])})`,
     );
   }
-  return { entityId, payload, jwks: jwks as { keys: JWK[] }, signingJwk: jwk };
+  return { entityId, payload, jwks: jwks as { keys: JWK[] }, signingJwk: jwk, alg };
 }
 
 async function fetchSubordinateStatement(
@@ -270,6 +357,11 @@ async function fetchSubordinateStatement(
 /**
  * Verify a trust chain from `entityId` up to any pinned trust anchor, applying
  * §10 binding at every hop.
+ *
+ * The walk is a depth-first search over ALL authority_hints with backtracking:
+ * an entity in two trees (e.g. a classic and a PQC anchor) is found through
+ * whichever hint leads to an anchor this relying party pins and whose
+ * algorithm policy the path satisfies, not just through the first hint.
  */
 export async function verifyTrustChain(
   entityId: string,
@@ -279,8 +371,11 @@ export async function verifyTrustChain(
   const clock = clockOf(opts);
   const maxDepth = opts.maxDepth ?? 10;
   const assertUrl = opts.assertUrl ?? defaultAssertUrl;
+  const algorithms = opts.algorithms ?? DEFAULT_JWS_ALGS;
   const pinned = new Map<string, PinnedAnchor>(opts.trustAnchors.map((a) => [norm(a.entityId), a]));
   const verifiedKeys: Record<string, { keys: JWK[] }> = {};
+  // Bound the total work a hostile authority_hints graph can cause.
+  let hopBudget = MAX_HOPS_EXPLORED;
 
   const invalid = (message: string, chainDepth?: number): ChainResult => ({
     state: "INVALID",
@@ -289,31 +384,51 @@ export async function verifyTrustChain(
     ...(chainDepth !== undefined ? { chainDepth } : {}),
   });
 
-  let current: VerifiedConfig;
+  let leaf: VerifiedConfig;
   try {
-    current = await verifyEntityConfig(entityId, fetchFn, clock, assertUrl);
+    leaf = await verifyEntityConfig(entityId, fetchFn, clock, assertUrl, algorithms);
   } catch (err) {
     return invalid((err as Error).message);
   }
-  verifiedKeys[norm(entityId)] = current.jwks;
+  verifiedKeys[norm(entityId)] = leaf.jwks;
+  // The leaf's own EC signature is shared by EVERY chain from this entity.
+  const leafSigs: SignatureRecord[] = [
+    { kind: "entity-configuration", iss: entityId, sub: entityId, alg: leaf.alg },
+  ];
 
-  const path: string[] = [entityId];
-  const visited = new Set<string>([norm(entityId)]);
-  let depth = 0;
+  type Walk = { result: ChainResult } | { err: string; depth: number; policy: boolean };
 
-  while (depth <= maxDepth) {
-    if (pinned.has(norm(current.entityId))) {
+  const walk = async (
+    current: VerifiedConfig,
+    path: string[],
+    sigs: SignatureRecord[],
+    visited: Set<string>,
+    depth: number,
+  ): Promise<Walk> => {
+    const selfAnchor = pinned.get(norm(current.entityId));
+    if (selfAnchor) {
       // The subject itself is a pinned anchor.
-      return finishAtAnchor(pinned.get(norm(current.entityId))!, current, path, depth, verifiedKeys, entityId, fetchFn, clock, assertUrl);
+      try {
+        assertAnchorPolicy(selfAnchor, sigs);
+      } catch (err) {
+        return { err: (err as Error).message, depth, policy: true };
+      }
+      return { result: await finishAtAnchor(selfAnchor, current, path, depth, verifiedKeys, entityId, fetchFn, clock, assertUrl, algorithms, sigs) };
+    }
+    if (depth > maxDepth) {
+      return { err: `chain exceeded max depth (${maxDepth}) without reaching a pinned anchor`, depth, policy: false };
     }
     const hints = (current.payload["authority_hints"] as string[] | undefined) ?? [];
     if (hints.length === 0) {
-      return invalid(`${current.entityId} has no authority_hints — no path to a pinned anchor`, depth);
+      return { err: `${current.entityId} has no authority_hints — no path to a pinned anchor`, depth, policy: false };
     }
 
-    let advanced: { authorityId: string; authEC?: VerifiedConfig; pinnedAnchor?: PinnedAnchor } | null = null;
     let lastErr = "no authority_hint produced a valid binding";
+    let policyErr: string | undefined;
     for (const authorityId of hints) {
+      if (hopBudget-- <= 0) {
+        return { err: `trust chain search budget exhausted (${MAX_HOPS_EXPLORED} hops)`, depth, policy: false };
+      }
       try {
         const anchor = pinned.get(norm(authorityId));
         let authorityKeys: { keys: JWK[] };
@@ -321,13 +436,15 @@ export async function verifyTrustChain(
         if (anchor) {
           authorityKeys = anchor.jwks; // pinned out-of-band
         } else {
-          authEC = await verifyEntityConfig(authorityId, fetchFn, clock, assertUrl);
+          if (visited.has(norm(authorityId))) throw new VerifyError("authority_hints cycle detected");
+          authEC = await verifyEntityConfig(authorityId, fetchFn, clock, assertUrl, algorithms);
           authorityKeys = authEC.jwks;
         }
         const subJwt = await fetchSubordinateStatement(authorityId, current.entityId, fetchFn, assertUrl);
-        const { payload: subPayload } = await verifyAgainstJwks(subJwt, authorityKeys, {
+        const { payload: subPayload, alg: subAlg } = await verifyAgainstJwks(subJwt, authorityKeys, {
           typ: ENTITY_TYP,
           clock,
+          algorithms,
         });
         if (subPayload["iss"] !== authorityId) throw new VerifyError("subordinate statement iss mismatch");
         if (subPayload["sub"] !== current.entityId) throw new VerifyError("subordinate statement sub mismatch");
@@ -336,28 +453,47 @@ export async function verifyTrustChain(
         if (!(await jwksContainsKey(subJwks, current.signingJwk))) {
           throw new VerifyError(`key binding failed: ${current.entityId} signing key not in ${authorityId}'s subordinate statement`);
         }
-        advanced = anchor ? { authorityId, pinnedAnchor: anchor } : { authorityId, authEC };
-        break;
+        const hopSigs: SignatureRecord[] = [
+          ...sigs,
+          { kind: "subordinate-statement", iss: authorityId, sub: current.entityId, alg: subAlg },
+        ];
+        if (anchor) {
+          // Enforce the anchor's alg policy HERE, so a policy miss falls
+          // through to the next authority_hint instead of failing the chain.
+          try {
+            assertAnchorPolicy(anchor, hopSigs);
+          } catch (err) {
+            policyErr ??= (err as Error).message;
+            continue;
+          }
+          return {
+            result: await finishAtAnchor(anchor, current, [...path, authorityId], depth + 1, verifiedKeys, entityId, fetchFn, clock, assertUrl, algorithms, hopSigs),
+          };
+        }
+        // Record the intermediate's EC signature too: it vouches for its own
+        // keys, so its alg is part of the chain's strength.
+        hopSigs.push({ kind: "entity-configuration", iss: authorityId, sub: authorityId, alg: authEC!.alg });
+        verifiedKeys[norm(authorityId)] = authEC!.jwks;
+        const next = await walk(authEC!, [...path, authorityId], hopSigs, new Set([...visited, norm(authorityId)]), depth + 1);
+        if ("result" in next) return next;
+        if (next.policy) policyErr ??= next.err;
+        else lastErr = next.err;
       } catch (err) {
         lastErr = (err as Error).message;
       }
     }
+    // A policy miss is the more useful explanation when one occurred.
+    return policyErr !== undefined
+      ? { err: policyErr, depth, policy: true }
+      : { err: lastErr, depth, policy: false };
+  };
 
-    if (!advanced) return invalid(lastErr, depth);
-    path.push(advanced.authorityId);
-    depth++;
-
-    if (advanced.pinnedAnchor) {
-      return finishAtAnchor(advanced.pinnedAnchor, current, path, depth, verifiedKeys, entityId, fetchFn, clock, assertUrl);
-    }
-    if (visited.has(norm(advanced.authorityId))) return invalid("authority_hints cycle detected", depth);
-    visited.add(norm(advanced.authorityId));
-    current = advanced.authEC!;
-    verifiedKeys[norm(current.entityId)] = current.jwks;
-  }
-
-  return invalid(`chain exceeded max depth (${maxDepth}) without reaching a pinned anchor`, depth);
+  const outcome = await walk(leaf, [entityId], leafSigs, new Set([norm(entityId)]), 0);
+  return "result" in outcome ? outcome.result : invalid(outcome.err, outcome.depth);
 }
+
+/** Upper bound on authority hops examined by one verifyTrustChain call. */
+const MAX_HOPS_EXPLORED = 64;
 
 /** Terminal step: record the anchor, enrich trust_mark_issuers from its EC. */
 async function finishAtAnchor(
@@ -370,8 +506,13 @@ async function finishAtAnchor(
   fetchFn: typeof fetch,
   clock: Clock,
   assertUrl: (u: string) => void,
+  algorithms: readonly string[],
+  sigs: SignatureRecord[],
 ): Promise<ChainResult> {
   verifiedKeys[norm(anchor.entityId)] = anchor.jwks;
+  const anchorAlgs = anchor.algorithms
+    ? algorithms.filter((a) => anchor.algorithms!.includes(a))
+    : algorithms;
   let trustMarkIssuers = anchor.trustMarkIssuers;
   if (!trustMarkIssuers) {
     // Read trust_mark_issuers from the anchor's EC, verified against PINNED keys.
@@ -381,7 +522,7 @@ async function finishAtAnchor(
       const r = await fetchFn(url);
       if (r.ok) {
         const jwt = await r.text();
-        const { payload } = await verifyAgainstJwks(jwt, anchor.jwks, { typ: ENTITY_TYP, clock });
+        const { payload } = await verifyAgainstJwks(jwt, anchor.jwks, { typ: ENTITY_TYP, clock, algorithms: anchorAlgs });
         const tmi = payload["trust_mark_issuers"] as Record<string, string[]> | undefined;
         if (tmi) trustMarkIssuers = tmi;
       }
@@ -398,6 +539,8 @@ async function finishAtAnchor(
     message: `[TRUST:VALID] ${subject} → ${anchor.entityId} (${depth} hop${depth === 1 ? "" : "s"})`,
     anchor: { ...anchor, ...(trustMarkIssuers ? { trustMarkIssuers } : {}) },
     verifiedKeys,
+    signatures: sigs,
+    posture: chainPosture(sigs),
   };
 }
 
@@ -442,16 +585,29 @@ export async function verifyTrustMark(
     ...(opts.currentDate ? { currentDate: opts.currentDate } : {}),
     ...(opts.maxDepth !== undefined ? { maxDepth: opts.maxDepth } : {}),
     ...(opts.assertUrl ? { assertUrl: opts.assertUrl } : {}),
+    ...(opts.algorithms ? { algorithms: opts.algorithms } : {}),
   });
   if (chain.state !== "VALID") return fail(`trust mark issuer ${issuer} does not chain to a trusted anchor`);
 
   // 2. Verify the mark with the issuer's CHAIN-RESOLVED keys (never jku).
   const issuerKeys = chain.verifiedKeys?.[norm(issuer)];
+  let markAlg: string;
   try {
-    await verifyAgainstJwks(markJws, issuerKeys, { typ: TRUST_MARK_TYP, clock: clockOf(opts) });
+    ({ alg: markAlg } = await verifyAgainstJwks(markJws, issuerKeys, {
+      typ: TRUST_MARK_TYP,
+      clock: clockOf(opts),
+      algorithms: opts.algorithms ?? DEFAULT_JWS_ALGS,
+    }));
   } catch (err) {
     const m = (err as Error).message;
     return fail(m.includes("expired") ? "trust mark expired" : `trust mark signature/typ invalid: ${m}`);
+  }
+  // The anchor's alg policy covers the mark too: a PQC-only anchor must not
+  // let a classic-signed mark ride on its PQC chain.
+  try {
+    assertAnchorPolicy(chain.anchor!, [{ kind: "trust-mark", iss: issuer, sub: subject, alg: markAlg }]);
+  } catch (err) {
+    return fail((err as Error).message);
   }
 
   // 3. Authorization: anchor.trust_mark_issuers[type] must include the issuer.
@@ -473,6 +629,7 @@ export async function verifyTrustMark(
     trustMarkType: markType,
     ...(legacyClaim ? { legacyClaim: true } : {}),
     trustAnchor: chain.trustAnchor!,
+    alg: markAlg,
     message: `[TRUST:VALID] trust mark ${markType} for ${subject} issued by ${issuer} (chain → ${chain.trustAnchor})`,
   };
 }
@@ -484,6 +641,8 @@ export interface ResolveAnchorOptions {
   pinnedJwks?: { keys: JWK[] };
   /** Optional pinned type → issuer-id authorization. */
   trustMarkIssuers?: Record<string, string[]>;
+  /** Optional per-anchor alg policy (see PinnedAnchor.algorithms). */
+  algorithms?: string[];
   fetchFn?: typeof fetch;
   assertUrl?: (u: string) => void;
   /** Invoked when falling back to trust-on-first-use (so the caller can warn). */
@@ -502,6 +661,7 @@ export async function resolvePinnedAnchor(opts: ResolveAnchorOptions): Promise<P
       entityId: opts.entityId,
       jwks: opts.pinnedJwks,
       ...(opts.trustMarkIssuers ? { trustMarkIssuers: opts.trustMarkIssuers } : {}),
+      ...(opts.algorithms ? { algorithms: opts.algorithms } : {}),
     };
   }
   opts.onTofu?.(opts.entityId);
@@ -509,9 +669,11 @@ export async function resolvePinnedAnchor(opts: ResolveAnchorOptions): Promise<P
     ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
     ...(opts.assertUrl ? { assertUrl: opts.assertUrl } : {}),
   });
-  return opts.trustMarkIssuers
-    ? { ...descriptor, trustMarkIssuers: opts.trustMarkIssuers }
-    : descriptor;
+  return {
+    ...descriptor,
+    ...(opts.trustMarkIssuers ? { trustMarkIssuers: opts.trustMarkIssuers } : {}),
+    ...(opts.algorithms ? { algorithms: opts.algorithms } : {}),
+  };
 }
 
 /**
