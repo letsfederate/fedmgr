@@ -80,29 +80,37 @@ The RuVector `.rvf`/brain store is 500 MB+ — **never** commit it (`.ruvector/`
 markdown, not a vector DB.
 
 ## Guard: JWS alg is derived from the key, allowlisted at verify
-Signing/verification infer the alg from the key's curve (P-256→ES256,
-P-521→ES512 — default since 2026-08; jose v6 requires an explicit alg for
-JWKs without one). Verifiers constrain to `SUPPORTED_JWS_ALGS` in
-`@letsfederate/kms` (EC family only) — never trust the JWS header's alg, and
-never widen by key-type inference alone (that's go-oidfed's gap, don't copy
-it). Exceptions that stay put: pkcs11 provider is ES256 (P-256 hardware);
-fedmgr-mcp keeps its looser local helper (RS256 OpenBao transit path,
-review Finding #5). jose v6 also generates **non-extractable** keys by
-default — test fixtures that `exportJWK` need `{ extractable: true }`.
+Signing/verification infer the alg from the key: EC curve (P-256→ES256,
+P-521→ES512 — default since 2026-08) or, for ML-DSA, the AKP key's own `alg`
+(RFC 9964 requires it; never infer a parameter set). jose v6 requires an
+explicit alg for JWKs without one. Verifiers constrain to
+`SUPPORTED_JWS_ALGS` in `@letsfederate/kms` (EC family ∪ ML-DSA-44/65/87) —
+never trust the JWS header's alg, the header alg must EQUAL the candidate
+key's alg, and never widen by key-type inference alone (that's go-oidfed's
+gap, don't copy it). The pkcs11 provider reads the alg from the token key
+(CKK_EC P-256 → ES256, CKK_ML_DSA → by CKA_PARAMETER_SET). fedmgr-mcp keeps its
+looser local helper (RS256 OpenBao transit path, review Finding #5). jose v6
+also generates **non-extractable** keys by default — test fixtures that
+`exportJWK` need `{ extractable: true }`.
 Compose note: recreating `ta-server` (netns owner) requires
 `up -d --force-recreate entity-host caddy` — plain `restart` fails with
 "No such container" (followers pin the old container id).
 
-## Guard: PQC signing path is gated by our own allowlist, not the ecosystem
-ML-DSA in JOSE is standardized (RFC 9964, May 2026) and available end-to-end:
-Node 24 signs it natively (OpenSSL 3.5), `jose` supports it since **v6.1.0**
-(we are on ^6.2.8), and go-oidfed ships it today. What still blocks us is our
-own closed allowlist: `SUPPORTED_JWS_ALGS` is `ES256/ES384/ES512` in both
-`@letsfederate/kms` and `packages/oidf-verify` (kept in step by hand). Widen it
-deliberately (parameterize), never by key-type inference. Related: host `curl`
-links OpenSSL 3.0 and **cannot** negotiate ML-KEM — probe the PQC edge with
-Node 24 or an OpenSSL 3.5 container, not curl. Cross-stack detail:
-`docs/analysis/go-oidfed-interop-pqc-2026-08.html`.
+## Guard: accepting ML-DSA is not the same as requiring it
+ML-DSA in JOSE is standardized (RFC 9964) and wired end to end on
+`feat/mldsa-pqc-anchors`: SoftKMS and PKCS#11 sign it, `oidf-verify` and
+`ssc-attest` accept it, and the ta-server inherits the shared allowlist (not
+yet tested there; its chain verifier still imports only the first key). Accepting a stronger alg is never a
+downgrade — the risk runs the other way: a "PQC" trust anchor still vouches
+for ES256 subtrees, and an RP that pins a classic anchor beside a PQC one is
+only as strong as the classic one. Requiring PQC is a **per-anchor policy**
+(`PinnedAnchor.algorithms = PQC_JWS_ALGS`); results carry `signatures[]` and
+`posture` (classic | pqc | mixed). WebCrypto ML-DSA needs **Node >= 24.7**
+(engines still say >=24.0). Stock distro SoftHSM has no ML-DSA: build
+SoftHSMv2 >= 2.7 `--enable-mldsa` against OpenSSL >= 3.5 (recipe and design:
+`docs/design/pqc-trust-anchors.md`). Host `curl` links OpenSSL 3.0 and
+**cannot** negotiate ML-KEM — probe the PQC edge with Node 24 or an OpenSSL
+3.5 container. Cross-stack detail: `docs/analysis/go-oidfed-interop-pqc-2026-08.html`.
 
 ## Guard: rootless Docker maps container root to you
 Under rootless Docker, root inside a container is your host user, and
