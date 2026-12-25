@@ -104,7 +104,9 @@ for (const alg of Object.keys(SETS)) {
 test("HSM ES256: an EC P-256 key on the same token is still auto-detected as ES256", { skip }, async () => {
   const label = `kms-es256-${RUN}`;
   keygen(label, "ES256");
-  const kms = provider(label);
+  // EC is classic: refused under the default pqc profile, allowed under transition.
+  await assert.rejects(provider(label, { cryptoProfile: "pqc" }).signJwt({ iss: "x" }), /not allowed under crypto profile "pqc"/);
+  const kms = provider(label, { cryptoProfile: "transition" });
   assert.equal(await kms.alg(), "ES256");
   const { keys: [jwk] } = await kms.jwks();
   const jws = await kms.signJwt({ iss: "x" });
@@ -114,7 +116,7 @@ test("HSM ES256: an EC P-256 key on the same token is still auto-detected as ES2
 test("HSM: a configured algorithm that doesn't match the token key fails closed", { skip }, async () => {
   const label = `kms-assert-${RUN}`;
   keygen(label, "ML-DSA-65");
-  await assert.rejects(provider(label, { algorithm: "ES256" }).signJwt({ a: 1 }), /does not match token key/);
+  await assert.rejects(provider(label, { algorithm: "ES256", cryptoProfile: "transition" }).signJwt({ a: 1 }), /does not match token key/);
   await assert.rejects(provider(label, { algorithm: "ML-DSA-87" }).jwks(), /does not match token key/);
   assert.equal(await provider(label, { algorithm: "ML-DSA-65" }).alg(), "ML-DSA-65");
 });

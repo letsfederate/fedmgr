@@ -24,13 +24,27 @@ const EC_CRV_TO_ALG: Record<string, string> = {
   "P-384": "ES384",
   "P-521": "ES512",
 };
+/**
+ * Algs accepted under FEDMGR_CRYPTO_PROFILE (mirrors @letsfederate/kms):
+ * pqc (default) → ML-DSA only, transition → all, legacy → EC only. Unknown
+ * values throw rather than downgrade.
+ */
+function profileAlgs(): string[] {
+  const raw = process.env["FEDMGR_CRYPTO_PROFILE"];
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "" || v === "pqc") return SUPPORTED_JWS_ALGS.filter((a) => a.startsWith("ML-DSA-"));
+  if (v === "transition") return SUPPORTED_JWS_ALGS;
+  if (v === "legacy") return SUPPORTED_JWS_ALGS.filter((a) => a.startsWith("ES"));
+  throw new Error(`FEDMGR_CRYPTO_PROFILE="${raw}" is not a crypto profile (use pqc, transition, legacy)`);
+}
 function algForJwk(jwk: JWK): string | undefined {
   if (jwk.alg) {
-    if (!SUPPORTED_JWS_ALGS.includes(jwk.alg)) return undefined;
+    if (!profileAlgs().includes(jwk.alg)) return undefined;
     const wantKty = jwk.alg.startsWith("ML-DSA-") ? "AKP" : "EC";
     return jwk.kty === wantKty ? jwk.alg : undefined;
   }
-  return jwk.kty === "EC" && jwk.crv ? EC_CRV_TO_ALG[jwk.crv] : undefined;
+  const alg = jwk.kty === "EC" && jwk.crv ? EC_CRV_TO_ALG[jwk.crv] : undefined;
+  return alg && profileAlgs().includes(alg) ? alg : undefined;
 }
 
 export const SSC_STATEMENT_TYPE = "https://in-toto.io/Statement/v1";

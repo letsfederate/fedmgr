@@ -43,6 +43,7 @@
 import { importJWK, type JWK, type JWTPayload } from "jose";
 import { createHash } from "node:crypto";
 import type { KeyProvider } from "../index.js";
+import { assertSigningAlgAllowed, type CryptoProfile } from "../crypto-profile.js";
 
 /** Algorithms this provider can drive on a token key. */
 export type Pkcs11Alg = "ES256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87";
@@ -90,6 +91,8 @@ export type Pkcs11Config = {
    * the token key; if this is set and differs, the provider refuses to sign.
    */
   algorithm?: Pkcs11Alg;
+  /** Crypto profile override (default: FEDMGR_CRYPTO_PROFILE, else pqc). */
+  cryptoProfile?: CryptoProfile;
   /** Stable key identifier returned by kid() and used as the JWK kid. */
   kid?: string;
 };
@@ -193,6 +196,7 @@ export class Pkcs11Provider implements KeyProvider {
     // CKA_KEY_TYPE / CKA_PARAMETER_SET and fails closed on anything else.
     const pubJwk = await this._getPublicJwk();
     const alg = this._alg!;
+    assertSigningAlgAllowed(alg, this.cfg.cryptoProfile, "Pkcs11Provider");
 
     // jose's SignJWT.sign() is not interceptable, so we assemble the signing
     // input manually, call C_Sign, and reconstruct the compact JWS. `alg` is

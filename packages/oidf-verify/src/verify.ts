@@ -73,9 +73,9 @@ export interface VerifyChainOptions {
   /** Optional SSRF guard applied to every fetched URL. Throws to reject. */
   assertUrl?: (url: string) => void;
   /**
-   * Relying-party JWS alg allowlist (default: DEFAULT_JWS_ALGS = classic ∪
-   * ML-DSA). Pass CLASSIC_JWS_ALGS to emulate a legacy verifier, or
-   * PQC_JWS_ALGS to refuse every classic signature. Per-anchor
+   * Relying-party JWS alg allowlist (default: the FEDMGR_CRYPTO_PROFILE set —
+   * ML-DSA only under the default pqc profile). Pass CLASSIC_JWS_ALGS to
+   * emulate a legacy verifier, or SUPPORTED_JWS_ALGS to accept both. Per-anchor
    * `PinnedAnchor.algorithms` narrows this further for chains to that anchor.
    */
   algorithms?: string[];
@@ -177,8 +177,38 @@ class VerifyError extends Error {
 export const CLASSIC_JWS_ALGS: readonly string[] = ["ES256", "ES384", "ES512"];
 /** Pure ML-DSA (FIPS 204, RFC 9964 JOSE registration; JWK kty "AKP"). */
 export const PQC_JWS_ALGS: readonly string[] = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
-/** Default allowlist: accepting a stronger alg is never a downgrade. */
-export const DEFAULT_JWS_ALGS: readonly string[] = [...CLASSIC_JWS_ALGS, ...PQC_JWS_ALGS];
+/** Every alg this verifier can check (the `transition` profile's set). */
+export const SUPPORTED_JWS_ALGS: readonly string[] = [...CLASSIC_JWS_ALGS, ...PQC_JWS_ALGS];
+
+/**
+ * Crypto profile (mirrors @letsfederate/kms; kept local so this package stays
+ * dependency-free). FEDMGR_CRYPTO_PROFILE picks the DEFAULT allowlist when a
+ * caller passes no `algorithms`: pqc (default) → ML-DSA only; transition →
+ * EC + ML-DSA; legacy → EC only. Unknown values throw: a typo must never
+ * downgrade a verifier to classic crypto.
+ */
+export type CryptoProfile = "pqc" | "transition" | "legacy";
+export function algorithmsForProfile(profile: CryptoProfile): readonly string[] {
+  switch (profile) {
+    case "pqc":
+      return PQC_JWS_ALGS;
+    case "transition":
+      return SUPPORTED_JWS_ALGS;
+    case "legacy":
+      return CLASSIC_JWS_ALGS;
+  }
+}
+export function cryptoProfileFromEnv(env: Record<string, string | undefined> = process.env): CryptoProfile {
+  const raw = env["FEDMGR_CRYPTO_PROFILE"];
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "") return "pqc";
+  if (v === "pqc" || v === "transition" || v === "legacy") return v;
+  throw new Error(`FEDMGR_CRYPTO_PROFILE="${raw}" is not a crypto profile (use pqc, transition, legacy)`);
+}
+/** The allowlist used when a caller passes none: the active profile's. */
+export function defaultJwsAlgs(): readonly string[] {
+  return algorithmsForProfile(cryptoProfileFromEnv());
+}
 
 const EC_CRV_TO_ALG: Record<string, string> = {
   "P-256": "ES256",
@@ -227,7 +257,7 @@ async function verifyAgainstJwks(
   jwks: { keys: JWK[] } | undefined,
   opts: { typ?: string; clock: Clock; algorithms?: readonly string[] },
 ): Promise<{ payload: Record<string, unknown>; jwk: JWK; alg: string }> {
-  const allowed = opts.algorithms ?? DEFAULT_JWS_ALGS;
+  const allowed = opts.algorithms ?? defaultJwsAlgs();
   const keys = jwks?.keys ?? [];
   if (keys.length === 0) throw new VerifyError("no candidate keys");
   let headerAlg: string;
@@ -371,7 +401,7 @@ export async function verifyTrustChain(
   const clock = clockOf(opts);
   const maxDepth = opts.maxDepth ?? 10;
   const assertUrl = opts.assertUrl ?? defaultAssertUrl;
-  const algorithms = opts.algorithms ?? DEFAULT_JWS_ALGS;
+  const algorithms = opts.algorithms ?? defaultJwsAlgs();
   const pinned = new Map<string, PinnedAnchor>(opts.trustAnchors.map((a) => [norm(a.entityId), a]));
   const verifiedKeys: Record<string, { keys: JWK[] }> = {};
   // Bound the total work a hostile authority_hints graph can cause.
@@ -596,7 +626,7 @@ export async function verifyTrustMark(
     ({ alg: markAlg } = await verifyAgainstJwks(markJws, issuerKeys, {
       typ: TRUST_MARK_TYP,
       clock: clockOf(opts),
-      algorithms: opts.algorithms ?? DEFAULT_JWS_ALGS,
+      algorithms: opts.algorithms ?? defaultJwsAlgs(),
     }));
   } catch (err) {
     const m = (err as Error).message;

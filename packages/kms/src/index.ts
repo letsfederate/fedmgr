@@ -126,6 +126,8 @@ export type SoftKmsConfig = {
   issuer: string;
   /** Full URL to the JWKS endpoint (used for jku header). */
   jwksUrl: string;
+  /** Crypto profile override (default: FEDMGR_CRYPTO_PROFILE, else pqc). */
+  cryptoProfile?: CryptoProfile;
 };
 
 export class SoftKmsProvider implements KeyProvider {
@@ -165,6 +167,7 @@ export class SoftKmsProvider implements KeyProvider {
     additionalHeader: Record<string, unknown> = {}
   ): Promise<string> {
     await this.ensureLoaded();
+    assertSigningAlgAllowed(this._alg as string, this.cfg.cryptoProfile, "SoftKmsProvider");
     return new SignJWT(payload)
       .setProtectedHeader({
         alg: this._alg as SupportedJwsAlg,
@@ -209,6 +212,55 @@ export class SoftKmsProvider implements KeyProvider {
 }
 
 // ---------------------------------------------------------------------------
+// Ephemeral provider — an in-memory key for demos, tests and throwaway trust
+// circles. Never persisted; the alg follows the crypto profile by default.
+// ---------------------------------------------------------------------------
+
+export type EphemeralKeyConfig = {
+  /** Signing alg (default: the crypto profile's default — ML-DSA-65 under pqc). */
+  alg?: SupportedJwsAlg;
+  /** kid (default: the JWK thumbprint). */
+  kid?: string;
+  /** Crypto profile override (default: FEDMGR_CRYPTO_PROFILE, else pqc). */
+  cryptoProfile?: CryptoProfile;
+};
+
+export class EphemeralKeyProvider implements KeyProvider {
+  private readonly cfg: EphemeralKeyConfig;
+  private _pair: Promise<{ alg: SupportedJwsAlg; pub: JWK; priv: CryptoKey }> | undefined;
+
+  constructor(cfg: EphemeralKeyConfig = {}) {
+    this.cfg = cfg;
+  }
+
+  private pair() {
+    this._pair ??= (async () => {
+      const { generateSigningKeyPair } = await import("./keygen.js");
+      const { defaultSigningAlg } = await import("./crypto-profile.js");
+      const kp = await generateSigningKeyPair(this.cfg.alg ?? defaultSigningAlg(this.cfg.cryptoProfile));
+      const pub = { ...kp.publicJwk, ...(this.cfg.kid ? { kid: this.cfg.kid } : {}) };
+      const priv = (await importJWK(kp.privateJwk, kp.alg)) as CryptoKey;
+      return { alg: kp.alg, pub, priv };
+    })();
+    return this._pair;
+  }
+
+  async kid(): Promise<string> {
+    return (await this.pair()).pub.kid as string;
+  }
+
+  async jwks(): Promise<{ keys: JWK[] }> {
+    return { keys: [(await this.pair()).pub] };
+  }
+
+  async signJwt(payload: JWTPayload, additionalHeader: Record<string, unknown> = {}): Promise<string> {
+    const { alg, pub, priv } = await this.pair();
+    assertSigningAlgAllowed(alg, this.cfg.cryptoProfile, "EphemeralKeyProvider");
+    return new SignJWT(payload).setProtectedHeader({ kid: pub.kid as string, ...additionalHeader, alg }).sign(priv);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // PKCS#11 stub — not yet implemented; placeholder for SoftHSM2/YubiKey.
 // ---------------------------------------------------------------------------
 
@@ -249,6 +301,26 @@ export {
 } from "./trust-validator.js";
 
 export { assertSafeUrl, allowedOrigins, UrlSafetyError } from "./validate-url.js";
+
+export {
+  CRYPTO_PROFILES,
+  DEFAULT_CRYPTO_PROFILE,
+  CRYPTO_PROFILE_ENV,
+  CryptoProfileError,
+  parseCryptoProfile,
+  cryptoProfileFromEnv,
+  acceptedJwsAlgs,
+  defaultSigningAlg,
+  assertSigningAlgAllowed,
+  type CryptoProfile,
+} from "./crypto-profile.js";
+export {
+  generateSigningKeyPair,
+  encryptPrivateJwk,
+  decryptPrivateJwk,
+  type GeneratedKeyPair,
+} from "./keygen.js";
+import { assertSigningAlgAllowed, type CryptoProfile } from "./crypto-profile.js";
 
 // ---------------------------------------------------------------------------
 // Factory — resolves provider from a string tag.

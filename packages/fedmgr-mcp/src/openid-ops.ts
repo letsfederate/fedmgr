@@ -17,6 +17,7 @@
  */
 import { createHash } from "node:crypto";
 import { importJWK, jwtVerify, type JWK } from "jose";
+import { acceptedJwsAlgs, cryptoProfileFromEnv } from "@letsfederate/kms";
 import { type KeyProvider } from "@letsfederate/kms";
 import { signEntityStatement } from "@letsfederate/ta-server/federation/entity-statements";
 import { signSubordinateStatement } from "@letsfederate/ta-server/federation/subordinate-statements";
@@ -197,6 +198,16 @@ function jwsAlgForJwk(jwk: JWK): string {
   }
 }
 
+/**
+ * Algs this verifier accepts: the crypto profile's set (ML-DSA only under the
+ * default pqc profile), plus RS256 outside pqc for the OpenBao Transit path,
+ * which has no ML-DSA signing yet (review Finding #5).
+ */
+function verifyAlgs(): string[] {
+  const profile = cryptoProfileFromEnv();
+  return [...acceptedJwsAlgs(profile), ...(profile === "pqc" ? [] : ["RS256"])];
+}
+
 /** Import a public JWK for signature verification with the correct algorithm. */
 async function importVerifyKey(jwk: JWK) {
   return importJWK(jwk, jwsAlgForJwk(jwk));
@@ -254,7 +265,7 @@ export async function validateMcpInvocation(opts: {
     //    binding is enforced on the invocation token below, NOT here. The prior
     //    `audience`-then-`.catch(retry)` pattern was a no-op that masked intent
     //    (review Finding #4).
-    const subordinate = await jwtVerify(opts.subordinateStatement, taKey);
+    const subordinate = await jwtVerify(opts.subordinateStatement, taKey, { algorithms: verifyAlgs() });
     checks.subordinateSignatureValid = true;
 
     // 3. Subject key from the subordinate (#8 guard before dereference).
@@ -267,6 +278,7 @@ export async function validateMcpInvocation(opts: {
     //    (iss === sub === the subject entity id).
     const subjectEntityId = subordinate.payload.sub as string;
     const entity = await jwtVerify(opts.entityStatement, subjectKey, {
+      algorithms: verifyAlgs(),
       issuer: subjectEntityId,
       subject: subjectEntityId,
     });
@@ -277,6 +289,7 @@ export async function validateMcpInvocation(opts: {
     //    here; evaluate audience as a CHECK (not a hard `audience:` assertion)
     //    so a mismatch yields a verdict instead of a thrown error (#4, #8).
     const access = await jwtVerify(opts.invocationToken, taKey, {
+      algorithms: verifyAlgs(),
       issuer: subordinate.payload.iss as string,
     });
     checks.invocationSignatureValid = true;

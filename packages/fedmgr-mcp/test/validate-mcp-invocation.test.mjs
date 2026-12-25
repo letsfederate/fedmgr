@@ -1,3 +1,7 @@
+// Classic (EC/RS256) fixtures: opt into the `transition` crypto profile.
+// The default `pqc` profile refuses classic keys (see crypto-profile tests).
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition";
+
 /**
  * Phase 1 — validateMcpInvocation trust-verdict tests (review Findings #1/#4/#5/#8).
  *

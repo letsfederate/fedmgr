@@ -15,6 +15,10 @@
  *   - posture      : classic | pqc | mixed — a chain is only as strong as its
  *                    weakest signature.
  *
+ * Profile: these scenarios run under FEDMGR_CRYPTO_PROFILE=transition, so an
+ * RP that passes no `algorithms` accepts both EC and ML-DSA ("loose RP"). The
+ * default `pqc` profile is covered in crypto-profile.test.mjs.
+ *
  * The headline findings these tests pin down:
  *   1. A PQC trust anchor is NOT a PQC chain unless the verifier enforces an
  *      algorithm policy on every hop (section C).
@@ -27,6 +31,8 @@
  *   4. Composite signatures are the only way to put both algorithms in one
  *      compact JWS; until the stack can verify them they are rejected (E1).
  */
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition"; // loose RP = transition profile
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -35,7 +41,7 @@ import {
   chainPosture,
   CLASSIC_JWS_ALGS,
   PQC_JWS_ALGS,
-  DEFAULT_JWS_ALGS,
+  SUPPORTED_JWS_ALGS,
 } from "../dist/index.js";
 import {
   makeEntity,
@@ -106,9 +112,9 @@ test("A2: size — an ML-DSA-65 trust mark no longer fits a 4 KB metadata slot; 
 // B. The classic model (what fedmgr 0.0.2 does today)
 // ---------------------------------------------------------------------------
 
-test("B1: classic federation is VALID for a classic RP and for the default RP, posture classic", async () => {
+test("B1: classic federation is VALID for a classic RP and for an RP accepting both, posture classic", async () => {
   const { ta, leaf, fed } = await twoHop("ES256", "ES256");
-  for (const algorithms of [CLASSIC_JWS_ALGS, DEFAULT_JWS_ALGS]) {
+  for (const algorithms of [CLASSIC_JWS_ALGS, SUPPORTED_JWS_ALGS]) {
     const r = await verifyTrustChain(leaf.entityId, { trustAnchors: [pin(ta)], fetchFn: fed.fetchFn, algorithms });
     assert.equal(r.state, "VALID", r.message);
     assert.equal(r.posture, "classic");

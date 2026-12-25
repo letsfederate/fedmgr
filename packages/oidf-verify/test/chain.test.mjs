@@ -1,3 +1,7 @@
+// Classic (EC/RS256) fixtures: opt into the `transition` crypto profile.
+// The default `pqc` profile refuses classic keys (see crypto-profile tests).
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition";
+
 /**
  * §10 trust-chain verification — the finding #2 (critical) fix.
  *

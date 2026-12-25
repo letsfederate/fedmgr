@@ -1,15 +1,29 @@
 /**
  * fedmgr keys — key management subcommands
  *
- * keys init softkms [--dir <path>]
- *   Generates an encrypted EC P-256 JWK pair using step CLI.
- *   Private key is PBES2-encrypted (JWE); never stored as plaintext.
+ * keys init softkms [--dir <path>] [--alg <alg>] [--force]
+ *   Mints a signing key pair with Node (no step CLI needed). The alg defaults
+ *   to the crypto profile (FEDMGR_CRYPTO_PROFILE): ML-DSA-65 under the default
+ *   `pqc` profile, ES512 under `legacy`. The private JWK is written ONLY as a
+ *   PBES2-encrypted JWE (PBES2-HS512+A256KW / A256GCM); never plaintext.
+ *
+ * keys decrypt [--dir <path>] [--out <file>]
+ *   Decrypts the private JWE to a 0600 file (default: a tmpfs path) for
+ *   SoftKMS to read at startup. Also reads step-cli JWEs (EC keys).
  */
 import { type Command } from "commander";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import {
+  SUPPORTED_JWS_ALGS,
+  cryptoProfileFromEnv,
+  defaultSigningAlg,
+  generateSigningKeyPair,
+  encryptPrivateJwk,
+  decryptPrivateJwk,
+  type SupportedJwsAlg,
+} from "@letsfederate/kms";
 
 const DEFAULT_KEYS_DIR = "services/tmi-server/keys";
 
@@ -23,81 +37,65 @@ export function registerKeysCommands(program: Command): void {
   init
     .command("softkms")
     .description(
-      "Generate an EC P-256 JWK pair via step CLI (private key encrypted at rest)"
+      "Mint a signing key pair (default alg from FEDMGR_CRYPTO_PROFILE: ML-DSA-65 under pqc); private key encrypted at rest"
     )
-    .option(
-      "--dir <path>",
-      "Directory to write keys into",
-      DEFAULT_KEYS_DIR
-    )
+    .option("--dir <path>", "Directory to write keys into", DEFAULT_KEYS_DIR)
+    .option("--alg <alg>", `Signing alg (${SUPPORTED_JWS_ALGS.join(", ")})`)
+    .option("--name <prefix>", "File name prefix (<prefix>.pub.jwk / <prefix>.priv.jwe)", "tmi")
     .option("--force", "Overwrite existing keys", false)
-    .action(async (opts: { dir: string; force: boolean }) => {
-      assertStepCli();
+    .action(async (opts: { dir: string; alg?: string; name: string; force: boolean }) => {
+      const profile = cryptoProfileFromEnv();
+      const alg = (opts.alg ?? defaultSigningAlg(profile)) as SupportedJwsAlg;
+      if (!(SUPPORTED_JWS_ALGS as readonly string[]).includes(alg)) {
+        process.stderr.write(`[keys init] unsupported --alg ${alg} (use ${SUPPORTED_JWS_ALGS.join(", ")})\n`);
+        process.exit(1);
+      }
 
       const keysDir = path.resolve(opts.dir);
       const passFile = path.join(keysDir, ".pass");
-      const pubJwk = path.join(keysDir, "tmi.pub.jwk");
-      const privJwe = path.join(keysDir, "tmi.priv.jwe");
+      const pubJwk = path.join(keysDir, `${opts.name}.pub.jwk`);
+      const privJwe = path.join(keysDir, `${opts.name}.priv.jwe`);
 
       if (!opts.force && fs.existsSync(privJwe)) {
-        process.stderr.write(
-          `[keys init] Keys already exist at ${keysDir}. Use --force to overwrite.\n`
-        );
+        process.stderr.write(`[keys init] Keys already exist at ${keysDir}. Use --force to overwrite.\n`);
         process.exit(1);
       }
 
       fs.mkdirSync(keysDir, { recursive: true });
 
-      // Generate a random passphrase if one doesn't exist.
       if (!fs.existsSync(passFile)) {
-        const pass = crypto.randomBytes(32).toString("base64");
-        fs.writeFileSync(passFile, pass, { mode: 0o600 });
+        fs.writeFileSync(passFile, crypto.randomBytes(32).toString("base64"), { mode: 0o600 });
         process.stdout.write(`[keys init] Generated passphrase at ${passFile}\n`);
       }
+      const pass = fs.readFileSync(passFile, "utf8").trim();
 
-      process.stdout.write(`[keys init] Generating EC P-256 JWK pair...\n`);
+      process.stdout.write(`[keys init] Minting ${alg} key pair (crypto profile: ${profile})...\n`);
+      const kp = await generateSigningKeyPair(alg);
+      fs.writeFileSync(pubJwk, JSON.stringify(kp.publicJwk, null, 2) + "\n", { mode: 0o644 });
+      fs.writeFileSync(privJwe, (await encryptPrivateJwk(kp.privateJwk, pass)) + "\n", { mode: 0o600 });
 
-      execFileSync(
-        "step",
-        [
-          "crypto",
-          "jwk",
-          "create",
-          pubJwk,
-          privJwe,
-          "--kty",
-          "EC",
-          "--curve",
-          "P-256",
-          "--use",
-          "sig",
-          "--password-file",
-          passFile,
-          "--force",
-        ],
-        { stdio: "inherit" }
+      process.stdout.write(
+        `\n[keys init] Keys created in ${keysDir}:\n` +
+          `  Public JWK:     ${pubJwk}  (${alg}, kid ${String(kp.publicJwk.kid)})\n` +
+          `  Encrypted priv: ${privJwe}  (PBES2-HS512+A256KW)\n` +
+          `  Passphrase:     ${passFile} (chmod 600 — do not commit)\n`
       );
-
-      // Restrict permissions on encrypted key and passphrase.
-      fs.chmodSync(privJwe, 0o600);
-      fs.chmodSync(passFile, 0o600);
-
-      process.stdout.write(`\n✔ Keys created:\n`);
-      process.stdout.write(`  Public JWK:      ${pubJwk}\n`);
-      process.stdout.write(`  Encrypted priv:  ${privJwe}  (PBES2)\n`);
-      process.stdout.write(`  Passphrase:      ${passFile}  (chmod 600 — do not commit)\n`);
-      process.stdout.write(`\nNext: fedmgr trustmark issue --sub <entity-url>\n`);
     });
-}
 
-function assertStepCli(): void {
-  try {
-    execFileSync("step", ["--version"], { stdio: "pipe" });
-  } catch {
-    process.stderr.write(
-      "[keys init] ERROR: 'step' CLI not found.\n" +
-        "Install from https://smallstep.com/docs/step-cli/\n"
-    );
-    process.exit(1);
-  }
+  keys
+    .command("decrypt")
+    .description("Decrypt the PBES2 private JWE to a 0600 file (tmpfs by default) for SoftKMS")
+    .option("--dir <path>", "Keys directory", DEFAULT_KEYS_DIR)
+    .option("--name <prefix>", "File name prefix", "tmi")
+    .option("--out <file>", "Output path (default /dev/shm/<prefix>-<random>.priv.jwk)")
+    .action(async (opts: { dir: string; name: string; out?: string }) => {
+      const keysDir = path.resolve(opts.dir);
+      const pass = fs.readFileSync(path.join(keysDir, ".pass"), "utf8").trim();
+      const jwe = fs.readFileSync(path.join(keysDir, `${opts.name}.priv.jwe`), "utf8");
+      const jwk = await decryptPrivateJwk(jwe, pass);
+      const shm = fs.existsSync("/dev/shm") ? "/dev/shm" : "/tmp";
+      const out = opts.out ?? path.join(shm, `${opts.name}-${crypto.randomBytes(4).toString("hex")}.priv.jwk`);
+      fs.writeFileSync(out, JSON.stringify(jwk), { mode: 0o600 });
+      process.stdout.write(out + "\n");
+    });
 }

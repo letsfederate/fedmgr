@@ -15,6 +15,7 @@
  */
 import { createPublicKey, generateKeyPairSync, createSign, type KeyObject } from "node:crypto";
 import { type JWK, type JWTPayload } from "jose";
+import { cryptoProfileFromEnv, CryptoProfileError, type CryptoProfile } from "../crypto-profile.js";
 import { type KeyProvider } from "../index.js";
 
 function b64url(input: string | Buffer): string {
@@ -46,6 +47,8 @@ export type OpenBaoTransitConfig = {
   issuer: string;
   /** Optional injected client for unit tests or non-HTTP deployments. */
   client?: OpenBaoTransitClient;
+  /** Crypto profile override (default: FEDMGR_CRYPTO_PROFILE, else pqc). */
+  cryptoProfile?: CryptoProfile;
 };
 
 export class HttpOpenBaoTransitClient implements OpenBaoTransitClient {
@@ -182,6 +185,17 @@ export class OpenBaoTransitProvider implements KeyProvider {
   }
 
   async signJwt(payload: JWTPayload, additionalHeader: Record<string, unknown> = {}): Promise<string> {
+    // OpenBao Transit has no ML-DSA signing yet, so this provider only signs
+    // RS256 — a classic-only carve-out kept for the transition/legacy
+    // profiles. Under the default pqc profile it refuses rather than emit a
+    // classic signature.
+    const profile = this.cfg.cryptoProfile ?? cryptoProfileFromEnv();
+    if (profile === "pqc") {
+      throw new CryptoProfileError(
+        'OpenBaoTransitProvider: Transit has no ML-DSA signing, so it only signs RS256, which the "pqc" crypto profile refuses — ' +
+          "use SoftKMS or PKCS#11 with an ML-DSA key, or set FEDMGR_CRYPTO_PROFILE=transition (or legacy)",
+      );
+    }
     await this.client.ensureKey(this.keyName);
     const header = { alg: "RS256", typ: "JWT", kid: await this.kid(), ...additionalHeader };
     const claims = { iss: this.cfg.issuer, ...payload };

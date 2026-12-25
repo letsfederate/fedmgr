@@ -17,6 +17,7 @@
 import {
   verifyTrustChain,
   fetchAnchorDescriptor,
+  SUPPORTED_JWS_ALGS,
   type PinnedAnchor,
 } from "@letsfederate/oidf-verify";
 import { log } from "./telemetry.js";
@@ -33,18 +34,37 @@ export interface TrustValidator {
   validateChain(entityId: string, anchorUrl: string): Promise<ChainVerdict>;
 }
 
-/** Parse WAYPOINT_ANCHOR_JWKS: `{ "<anchor entity id>": { "keys": [...] } }`. */
-function hardPinnedAnchors(): Map<string, PinnedAnchor> {
-  const raw = process.env["WAYPOINT_ANCHOR_JWKS"];
+/**
+ * Parse WAYPOINT_ANCHOR_JWKS:
+ *   `{ "<anchor entity id>": { "keys": [...], "algorithms"?: ["ES512", ...] } }`.
+ * The optional per-anchor `algorithms` is the anchor's alg policy: every
+ * signature on a chain to that anchor must use one of them. It is also how one
+ * partner anchor can stay classic while the rest of the waypoint is pqc — the
+ * listed algs widen the verifier's allowlist for chains to THAT anchor only.
+ */
+export function hardPinnedAnchors(raw = process.env["WAYPOINT_ANCHOR_JWKS"]): Map<string, PinnedAnchor> {
   const out = new Map<string, PinnedAnchor>();
   if (!raw) return out;
+  let parsed: Record<string, { keys: unknown[]; algorithms?: unknown }>;
   try {
-    const parsed = JSON.parse(raw) as Record<string, { keys: unknown[] }>;
-    for (const [entityId, jwks] of Object.entries(parsed)) {
-      out.set(entityId.replace(/\/$/, ""), { entityId, jwks: jwks as PinnedAnchor["jwks"] });
-    }
+    parsed = JSON.parse(raw) as typeof parsed;
   } catch (err) {
     throw new Error(`[TRUST:FAIL] WAYPOINT_ANCHOR_JWKS is not valid JSON: ${String(err)}`);
+  }
+  for (const [entityId, entry] of Object.entries(parsed)) {
+    const algorithms = entry.algorithms;
+    if (algorithms !== undefined) {
+      if (!Array.isArray(algorithms) || algorithms.length === 0 || algorithms.some((a) => !SUPPORTED_JWS_ALGS.includes(String(a)))) {
+        throw new Error(
+          `[TRUST:FAIL] WAYPOINT_ANCHOR_JWKS["${entityId}"].algorithms must be a non-empty list of ${SUPPORTED_JWS_ALGS.join(", ")}`,
+        );
+      }
+    }
+    out.set(entityId.replace(/\/$/, ""), {
+      entityId,
+      jwks: { keys: entry.keys } as PinnedAnchor["jwks"],
+      ...(algorithms ? { algorithms: (algorithms as unknown[]).map(String) } : {}),
+    });
   }
   return out;
 }
@@ -73,7 +93,12 @@ export function makeKmsTrustValidator(): TrustValidator {
   return {
     async validateChain(entityId: string, anchorUrl: string): Promise<ChainVerdict> {
       const anchor = await anchorFor(anchorUrl);
-      const r = await verifyTrustChain(entityId, { trustAnchors: [anchor] });
+      // A pinned per-anchor alg list is both the policy and the allowlist for
+      // chains to that anchor; otherwise the crypto profile's default applies.
+      const r = await verifyTrustChain(entityId, {
+        trustAnchors: [anchor],
+        ...(anchor.algorithms ? { algorithms: anchor.algorithms } : {}),
+      });
       return { valid: r.state === "VALID", state: r.state, message: r.message };
     },
   };

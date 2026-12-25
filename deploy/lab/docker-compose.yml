@@ -165,6 +165,10 @@ services:
       - ./ca:/lab-ca:ro
     environment:
       PORT: "8090"
+      # Crypto profile: the lab's keys are still EC P-521 (minted by step-cli in
+      # up.sh), so it runs `transition` until its keygen and decrypt steps move
+      # to `fedmgr keys init`. Override with FEDMGR_CRYPTO_PROFILE=pqc after rekeying.
+      FEDMGR_CRYPTO_PROFILE: "${FEDMGR_CRYPTO_PROFILE:-transition}"
       # Option G: NO global dev flag. The lab's transport/locality exceptions
       # are named, exact origins: the three https loopback identity origins
       # (loopback is otherwise refused outside dev) and the ONE internal http
@@ -255,6 +259,10 @@ services:
       - tmi-secrets:/run/secrets:ro
     environment:
       PORT: "8080"
+      # Crypto profile: the lab's keys are still EC P-521 (minted by step-cli in
+      # up.sh), so it runs `transition` until its keygen and decrypt steps move
+      # to `fedmgr keys init`. Override with FEDMGR_CRYPTO_PROFILE=pqc after rekeying.
+      FEDMGR_CRYPTO_PROFILE: "${FEDMGR_CRYPTO_PROFILE:-transition}"
       # Same origin-exception posture as the TA (option G) — no global dev flag.
       FEDMGR_ALLOW_ORIGINS: "https://localhost:9443,https://localhost:9444,https://localhost:9445"
       TMI_ISSUER: "${TMI_ISSUER:-https://localhost:9444}"

@@ -43,22 +43,29 @@ for f in "${PASS_FILE}" "${PRIV_JWE}"; do
   fi
 done
 
-if ! command -v step &>/dev/null; then
-  echo "ERROR: 'step' CLI not found. Install from https://smallstep.com/docs/step-cli/" >&2
-  exit 1
-fi
-
 # /dev/shm is a tmpfs on Linux; use /tmp as fallback for macOS.
 if [[ ! -d "/dev/shm" ]]; then
   TMPFS_KEY="/tmp/tmi-${RANDOM}.priv.jwk"
   echo "WARNING: /dev/shm not found, using /tmp. Key will touch disk." >&2
 fi
 
-# Decrypt private JWE → plaintext JWK in tmpfs.
-step crypto jwk decrypt \
-  --in "${PRIV_JWE}" \
-  --out "${TMPFS_KEY}" \
-  --password-file "${PASS_FILE}"
+# Decrypt private JWE → plaintext JWK in tmpfs. `fedmgr keys decrypt` reads
+# both its own JWEs (any alg, ML-DSA included) and step-cli's; step is the
+# fallback for an older checkout without a built fedmgr.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -f "${REPO_ROOT}/packages/fedmgr/dist/bin.js" ]] && \
+   node "${REPO_ROOT}/packages/fedmgr/dist/bin.js" keys decrypt \
+     --dir "${KEYS_DIR}" --name tmi --out "${TMPFS_KEY}" >/dev/null; then
+  :
+elif command -v step &>/dev/null; then
+  step crypto jwk decrypt \
+    --in "${PRIV_JWE}" \
+    --out "${TMPFS_KEY}" \
+    --password-file "${PASS_FILE}"
+else
+  echo "ERROR: could not decrypt ${PRIV_JWE} (build the repo, or install step CLI)" >&2
+  exit 1
+fi
 
 chmod 600 "${TMPFS_KEY}"
 echo "[tmi-decrypt] Decrypted private key at ${TMPFS_KEY} (tmpfs, chmod 600)"

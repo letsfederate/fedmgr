@@ -25,7 +25,7 @@ import {
   assertSafeUrl,
   UrlSafetyError,
   jwsAlgForJwk,
-  SUPPORTED_JWS_ALGS,
+  acceptedJwsAlgs,
   type TrustPolicy,
   type TrustResult,
 } from "@letsfederate/kms";
@@ -211,7 +211,7 @@ export function registerTrustmarkCommands(program: Command): void {
           const jwk = key as Parameters<typeof jwsAlgForJwk>[0];
           const cryptoKey = await importJWK(jwk, jwsAlgForJwk(jwk));
           const { payload } = await jwtVerify(opts.jws, cryptoKey, {
-            algorithms: [...SUPPORTED_JWS_ALGS],
+            algorithms: acceptedJwsAlgs(),
           });
           process.stdout.write("✔ Trustmark JWS verified\n");
           process.stdout.write(JSON.stringify(payload, null, 2) + "\n");

@@ -1,3 +1,7 @@
+// Classic (EC/RS256) fixtures: opt into the `transition` crypto profile.
+// The default `pqc` profile refuses classic keys (see crypto-profile tests).
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition";
+
 /**
  * The MCP-facing trust tools (verify_trustmark, check_trust_chain) must route
  * through the shared §10 verifier — NOT the old jku-rooted engine. These tests
