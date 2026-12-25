@@ -1,6 +1,6 @@
 # Testing
 
-How fedmgr is tested, how to run each layer, and what "green" means. Last refreshed 2026-12-08, on Node 24.
+How fedmgr is tested, how to run each layer, and what "green" means. Last refreshed 2026-12-25, on Node 24.
 
 ## 1. The layers
 
@@ -9,10 +9,11 @@ How fedmgr is tested, how to run each layer, and what "green" means. Last refres
 | **Structure guards** | Repo shape: workspaces, no package depends on a service, Dockerfiles in SSC reach, durable lab state, no tracked private keys | `npm run test:structure` | Node |
 | **Package tests** | Each workspace's unit and in-process integration tests (`node:test`) | `npm test` | Node |
 | **HSM tests** | `Pkcs11Provider` against a real PKCS#11 token | `npm run test:hsm -w @letsfederate/kms` | SoftHSM2 + `pkcs11js` (§4) |
+| **HSM ML-DSA tests** | `Pkcs11Provider` with ML-DSA-44/65/87 keys on a PKCS#11 3.2 token, plus an HSM-held PQC chain through oidf-verify | `npm run test:hsm:mldsa -w @letsfederate/kms` | SoftHSMv2 >= 2.7 built `--enable-mldsa` (see `docs/design/pqc-trust-anchors.md`) |
 | **Lab durability** | TA state survives `down` → `up` with real containers | `deploy/lab/verify-durability.sh` | Docker |
 | **Supply-chain scan** | SSC gate: secrets, deps, IaC, Dockerfiles, SBOM | `npm run scan` | scanners (`SSC/scripts/install-sectools.sh`) |
 
-`npm test` is the gate: CI runs it on Node 22, 24 and 26 (`.github/workflows/ci.yml`). The other layers are run by
+`npm test` is the gate: CI runs it on Node 24 and 26 (`.github/workflows/ci.yml`; Node 22 was dropped because the default `pqc` crypto profile needs WebCrypto ML-DSA). The other layers are run by
 hand when the area they cover changes.
 
 ## 2. Running the package tests
@@ -39,23 +40,32 @@ node --test --test-reporter=spec --test-reporter-destination=stdout \
 
 The generated files in `test-results/` are gitignored.
 
-## 3. Current status (2026-12-08, Node 24, ha5)
+## 3. Current status (2026-12-25, Node 24.24, branch `feat/mldsa-pqc-anchors` @ 539336d)
+
+Default crypto profile (`pqc`, `FEDMGR_CRYPTO_PROFILE` unset). Tests with classic EC fixtures opt into `transition`
+on their first line.
 
 | Workspace | Tests | Pass | Skip | Skip reason |
 |---|---:|---:|---:|---|
 | structure guards (`test/`) | 9 | 9 | 0 | |
-| `@letsfederate/fedmgr` | 51 | 50 | 1 | `cosign` not installed |
-| `@letsfederate/fedmgr-mcp` | 37 | 37 | 0 | |
+| `@letsfederate/fedmgr` | 54 | 50 | 4 | `docker`, `syft`, `cosign`, `trivy` not available |
+| `@letsfederate/fedmgr-mcp` | 38 | 38 | 0 | |
 | `@letsfederate/fedvec` | 5 | 5 | 0 | |
-| `@letsfederate/kms` | 35 | 27 | 8 | `SOFTHSM2_MODULE` not set (HSM tests) |
+| `@letsfederate/kms` | 54 | 40 | 14 | `SOFTHSM2_MODULE` (8) / `SOFTHSM2_MLDSA_MODULE` (6) not set |
 | `@letsfederate/obs` | 8 | 8 | 0 | |
-| `@letsfederate/oidf-verify` | 28 | 28 | 0 | |
+| `@letsfederate/oidf-verify` | 52 | 52 | 0 | |
 | `@letsfederate/ssc-attest` | 10 | 10 | 0 | |
 | `@letsfederate/ta-server` | 74 | 74 | 0 | |
 | `@letsfederate/tmi-server` | 18 | 18 | 0 | |
-| `@letsfederate/waypoint` | 30 | 30 | 0 | |
+| `@letsfederate/waypoint` | 32 | 32 | 0 | |
 | `@letsfederate/site` | 26 | 26 | 0 | |
-| **Total** | **331** | **322** | **9** | **0 failures** |
+| **Total** | **380** | **362** | **18** | **0 failures** |
+
+With SoftHSMv2 2.7 (`--enable-mldsa`, OpenSSL 3.6.5) configured, `@letsfederate/kms` is 55 tests, 54 pass, 1 skip
+(the manual-only pkcs11js availability check): all 14 HSM tests pass, EC and ML-DSA.
+
+GitHub CI on the same commit: 380 tests, 363 pass, 17 skip, 0 fail on both Node 24 and 26 (Docker is available there).
+CI does not run the HSM layers, the lab or the SSC scan.
 
 A skip is a guard, not a pass. Each one names the missing tool in its message. Any failure is a regression.
 
