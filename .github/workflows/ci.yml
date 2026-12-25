@@ -18,7 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ["22.x", "24.x", "26.x"]
+        # Node 22 dropped: engines already require >=24, and the default "pqc"
+        # crypto profile needs WebCrypto ML-DSA (Node >= 24.7, OpenSSL 3.5).
+        node: ["24.x", "26.x"]
 
     steps:
       - uses: actions/checkout@v4
