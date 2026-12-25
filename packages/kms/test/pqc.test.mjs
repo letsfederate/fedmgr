@@ -9,6 +9,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { generateKeyPair, exportJWK, importJWK, jwtVerify, decodeProtectedHeader } from "jose";
 import {
   SoftKmsProvider,
@@ -19,8 +21,9 @@ import {
   PQC_JWS_ALGS,
 } from "../dist/index.js";
 
-const TMP = new URL("./.tmp/", import.meta.url).pathname;
-await fs.mkdir(TMP, { recursive: true });
+// Own temp dir: node --test runs files in parallel, and softkms.test.mjs
+// removes the shared test/.tmp/ when it finishes.
+const TMP = (await fs.mkdtemp(path.join(os.tmpdir(), "kms-pqc-"))) + "/";
 
 test("SUPPORTED_JWS_ALGS is classic EC ∪ pure ML-DSA, and nothing looser", () => {
   assert.deepEqual([...CLASSIC_JWS_ALGS], ["ES256", "ES384", "ES512"]);
