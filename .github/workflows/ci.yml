@@ -37,10 +37,117 @@ jobs:
       - name: Build all packages
         run: npm run build -ws --if-present
 
-      - name: Run the test suite (structure guards + every workspace)
-        run: npm test
+      - name: Run the test suite (structure guards + every workspace), with reports
+        run: bash scripts/ci/test-report.sh "test-results/node-${{ matrix.node }}"
         env:
           CI: "true"
+
+      - name: Publish the test summary
+        if: always()
+        run: |
+          {
+            echo "### Package tests, Node ${{ matrix.node }}"
+            echo '```'
+            cat "test-results/node-${{ matrix.node }}/summary.txt" 2>/dev/null || echo "no summary"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test reports (JUnit + spec logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-node-${{ matrix.node }}
+          path: test-results/node-${{ matrix.node }}/
+          retention-days: 90
+
+  # ── HSM tests: Pkcs11Provider on SoftHSM built with ML-DSA ────────────────
+  # Stock distro SoftHSM has no ML-DSA, so this builds OpenSSL 3.6 + SoftHSMv2
+  # (--enable-mldsa) once and caches it. Runs the EC and ML-DSA HSM tests that
+  # the package-tests job skips, and fails if any of them is skipped here.
+  hsm-tests:
+    name: HSM tests (SoftHSM with ML-DSA)
+    runs-on: ubuntu-24.04
+    env:
+      OSSL_TAG: openssl-3.6.5
+      SOFTHSM_REF: ad79831aee06c4c6bde13c3f14d9cc6c4913281f
+      PREFIX_OSSL: /home/runner/.cache/pqc/ossl36
+      PREFIX_SOFTHSM: /home/runner/.cache/pqc/softhsm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+          cache: npm
+
+      - name: Restore the SoftHSM build
+        id: softhsm-cache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/pqc
+          key: softhsm-mldsa-${{ runner.os }}-ubuntu24-${{ env.OSSL_TAG }}-${{ env.SOFTHSM_REF }}-${{ hashFiles('scripts/ci/build-softhsm-mldsa.sh') }}
+
+      - name: Build OpenSSL + SoftHSM with ML-DSA
+        if: steps.softhsm-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool pkg-config libsqlite3-dev
+          bash scripts/ci/build-softhsm-mldsa.sh
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm rebuild pkcs11js --foreground-scripts
+
+      - name: Build kms and oidf-verify
+        run: npm run build -w @letsfederate/kms -w @letsfederate/oidf-verify
+
+      - name: Create the test token and EC key
+        run: |
+          mkdir -p "$RUNNER_TEMP/softhsm/tokens"
+          printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$RUNNER_TEMP/softhsm/tokens" > "$RUNNER_TEMP/softhsm/softhsm2.conf"
+          echo "SOFTHSM2_CONF=$RUNNER_TEMP/softhsm/softhsm2.conf" >> "$GITHUB_ENV"
+          export SOFTHSM2_CONF="$RUNNER_TEMP/softhsm/softhsm2.conf"
+          "$PREFIX_SOFTHSM/bin/softhsm2-util" --init-token --free --label fedmgr-ci --pin 123456 --so-pin 654321
+          node scripts/ci/hsm-token-setup.mjs "$PREFIX_SOFTHSM/lib/softhsm/libsofthsm2.so" 123456
+
+      - name: Run the HSM tests (EC + ML-DSA), with reports
+        working-directory: packages/kms
+        env:
+          SOFTHSM2_MODULE: /home/runner/.cache/pqc/softhsm/lib/softhsm/libsofthsm2.so
+          SOFTHSM2_MLDSA_MODULE: /home/runner/.cache/pqc/softhsm/lib/softhsm/libsofthsm2.so
+          PKCS11_PIN: "123456"
+          PKCS11_MLDSA_PIN: "123456"
+        run: |
+          mkdir -p ../../test-results/hsm
+          node --test \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=../../test-results/hsm/kms-hsm.junit.xml \
+            test/pkcs11.test.mjs test/pkcs11-mldsa.test.mjs | tee ../../test-results/hsm/kms-hsm.spec.txt
+          rc=${PIPESTATUS[0]}
+          # A missing module makes these tests SKIP, not fail: treat that as a failure here.
+          if grep -aq "not set — skipping" ../../test-results/hsm/kms-hsm.spec.txt; then
+            echo "::error::HSM tests were skipped — the SoftHSM module was not picked up"; exit 1
+          fi
+          exit $rc
+
+      - name: Publish the HSM test summary
+        if: always()
+        run: |
+          {
+            echo "### HSM tests (SoftHSM with ML-DSA)"
+            echo '```'
+            grep -aE '^ℹ (tests|pass|fail|skipped) ' test-results/hsm/kms-hsm.spec.txt 2>/dev/null || echo "no results"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload HSM test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-hsm
+          path: test-results/hsm/
+          retention-days: 90
 
   # ── TypeScript type-check ─────────────────────────────────────────────────
   typecheck:

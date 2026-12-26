@@ -13,7 +13,14 @@ How fedmgr is tested, how to run each layer, and what "green" means. Last refres
 | **Lab durability** | TA state survives `down` → `up` with real containers | `deploy/lab/verify-durability.sh` | Docker |
 | **Supply-chain scan** | SSC gate: secrets, deps, IaC, Dockerfiles, SBOM | `npm run scan` | scanners (`SSC/scripts/install-sectools.sh`) |
 
-`npm test` is the gate: CI runs it on Node 24 and 26 (`.github/workflows/ci.yml`; Node 22 was dropped because the default `pqc` crypto profile needs WebCrypto ML-DSA). The other layers are run by
+`npm test` is the gate: CI runs the same tests on Node 24 and 26 (`.github/workflows/ci.yml`; Node 22 was dropped because
+the default `pqc` crypto profile needs WebCrypto ML-DSA), through `scripts/ci/test-report.sh`, which writes a spec log
+and JUnit XML per workspace. CI also runs the **HSM** and **HSM ML-DSA** layers in their own job, on SoftHSM built
+with ML-DSA (`scripts/ci/build-softhsm-mldsa.sh`, cached), and fails if any HSM test is skipped there.
+
+**Evidence of every CI run:** each run's Summary page shows the per-workspace counts, and its artifacts
+(`test-reports-node-24.x`, `test-reports-node-26.x`, `test-reports-hsm`, kept 90 days) hold the JUnit XML and spec logs.
+The other layers are run by hand when the area they cover changes. The other layers are run by
 hand when the area they cover changes.
 
 ## 2. Running the package tests
@@ -65,7 +72,7 @@ With SoftHSMv2 2.7 (`--enable-mldsa`, OpenSSL 3.6.5) configured, `@letsfederate/
 (the manual-only pkcs11js availability check): all 14 HSM tests pass, EC and ML-DSA.
 
 GitHub CI on the same commit: 380 tests, 363 pass, 17 skip, 0 fail on both Node 24 and 26 (Docker is available there).
-CI does not run the HSM layers, the lab or the SSC scan.
+CI runs the HSM layers in a separate job; it does not run the lab or the SSC scan.
 
 A skip is a guard, not a pass. Each one names the missing tool in its message. Any failure is a regression.
 
