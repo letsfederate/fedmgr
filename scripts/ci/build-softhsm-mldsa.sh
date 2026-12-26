@@ -31,5 +31,5 @@ if [ ! -f "$PREFIX_SOFTHSM/lib/softhsm/libsofthsm2.so" ]; then
   grep -q "checking for ML-DSA support... yes" configure.log
   make -j"$JOBS" >/dev/null && as_root "$PREFIX_SOFTHSM" make install >/dev/null
 fi
-"$PREFIX_OSSL/bin/openssl" version
+LD_LIBRARY_PATH="$PREFIX_OSSL/lib" "$PREFIX_OSSL/bin/openssl" version
 echo "PKCS#11 module: $PREFIX_SOFTHSM/lib/softhsm/libsofthsm2.so"
