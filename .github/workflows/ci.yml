@@ -149,6 +149,100 @@ jobs:
           path: test-results/hsm/
           retention-days: 90
 
+  # ── Independent check by Codex (read-only) ────────────────────────────────
+  # Codex reads the diff and this run's test reports and checks them against the
+  # "Code Review Rules" in AGENTS.md. It cannot edit files or reach the network.
+  # Skipped cleanly until the OPENAI_API_KEY repository secret exists.
+  codex-verify:
+    name: Codex check (read-only)
+    runs-on: ubuntu-24.04
+    needs: [package-tests, hsm-tests]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: Check for the OpenAI API key
+        id: key
+        env:
+          KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Codex check skipped: add the OPENAI_API_KEY repository secret to turn it on."
+            echo "Codex check skipped: the OPENAI_API_KEY repository secret is not set." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          node-version: "24.x"
+
+      - name: Download this run's test reports
+        if: steps.key.outputs.present == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-reports-*
+          path: test-results
+
+      - name: Gather context for Codex
+        if: steps.key.outputs.present == 'true'
+        env:
+          PKG_RESULT: ${{ needs.package-tests.result }}
+          HSM_RESULT: ${{ needs.hsm-tests.result }}
+        run: |
+          git fetch --no-tags origin main
+          mkdir -p .codex-context
+          git log --format='%h %s' origin/main..HEAD > .codex-context/commits.txt
+          git diff --stat origin/main...HEAD > .codex-context/diffstat.txt
+          printf 'package-tests: %s\nhsm-tests: %s\n' "$PKG_RESULT" "$HSM_RESULT" > .codex-context/jobs.txt
+          ls -R test-results > .codex-context/reports-list.txt || true
+
+      - name: Run Codex
+        id: codex
+        if: steps.key.outputs.present == 'true'
+        uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1.16
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          permission-profile: ":read-only"
+          prompt-file: .github/codex/verify-prompt.md
+          output-file: codex-verdict.md
+          effort: high
+
+      - name: Write the verdict to the run summary
+        if: steps.key.outputs.present == 'true' && always()
+        run: |
+          if [ -s codex-verdict.md ]; then
+            { echo "## Codex check"; echo; cat codex-verdict.md; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Codex produced no verdict." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the verdict
+        if: steps.key.outputs.present == 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-verdict
+          path: codex-verdict.md
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Fail unless Codex passed the branch
+        if: steps.key.outputs.present == 'true'
+        run: |
+          head -n 1 codex-verdict.md | grep -qx 'VERDICT: PASS' || {
+            echo "::error::Codex verdict was not PASS. See the run summary."
+            exit 1
+          }
+
   # ── TypeScript type-check ─────────────────────────────────────────────────
   typecheck:
     name: TypeScript type-check

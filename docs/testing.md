@@ -149,7 +149,19 @@ deploy/lab/verify-durability.sh          # exit 0 = the TA db survived down → 
 
 `.github/workflows/ci.yml` runs on pushes to `main`, `feat/**` and `fix/**`, and on PRs to `main`:
 
-- **Package tests:** `npm ci`, build, then `npm test` on Node 22, 24 and 26.
+- **Package tests:** `npm ci`, build, then every workspace on Node 24 and 26 via
+  `scripts/ci/test-report.sh`. JUnit and spec reports are kept as the
+  `test-reports-node-*` artifacts for 90 days, and the run summary shows counts per workspace.
+- **HSM tests:** builds OpenSSL 3.6 and SoftHSM2 with ML-DSA (cached), creates a token,
+  and runs the EC and ML-DSA PKCS#11 tests. The job fails if any HSM test skips.
+  Reports: `test-reports-hsm`.
+- **Codex check (read-only):** after both test jobs, OpenAI's Codex reads the diff
+  against `main` and this run's test reports, and checks them against the
+  "Code Review Rules" in `AGENTS.md` (prompt: `.github/codex/verify-prompt.md`).
+  It cannot edit files or reach the network. Its verdict goes to the run summary
+  and the `codex-verdict` artifact, and the job fails unless the verdict is `PASS`.
+  It is skipped, with a notice, until the `OPENAI_API_KEY` repository secret exists,
+  and it never runs for PRs from forks. Each run uses paid OpenAI API credit.
 - **TypeScript type-check:** build on Node 22.
 - **SBOM:** generated on `main` only, after the package tests pass.
 
