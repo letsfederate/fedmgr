@@ -8,7 +8,7 @@
  *
  *   SOFTHSM2_CONF=~/softhsm/softhsm2.conf \
  *   SOFTHSM2_MLDSA_MODULE=/opt/softhsm-pqc/lib/softhsm/libsofthsm2.so \
- *   PKCS11_MLDSA_PIN=123456 node --test test/pkcs11-mldsa.test.mjs
+ *   PKCS11_MLDSA_PIN=<user pin> node --test test/pkcs11-mldsa.test.mjs   (both variables required)
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -17,8 +17,12 @@ import { importJWK, jwtVerify, compactVerify, decodeProtectedHeader } from "jose
 import { Pkcs11Provider } from "../dist/index.js";
 
 const MODULE = process.env.SOFTHSM2_MLDSA_MODULE;
-const PIN = process.env.PKCS11_MLDSA_PIN ?? "123456";
-const skip = MODULE ? false : "SOFTHSM2_MLDSA_MODULE not set — skipping ML-DSA HSM integration test";
+const PIN = process.env.PKCS11_MLDSA_PIN;
+const skip = !MODULE
+  ? "SOFTHSM2_MLDSA_MODULE not set — skipping ML-DSA HSM integration test"
+  : !PIN
+    ? "PKCS11_MLDSA_PIN not set — skipping ML-DSA HSM integration test"
+    : false;
 
 // PKCS#11 3.2 values (pkcs11js has no named constants for ML-DSA)
 const CKA_CLASS = 0x0, CKA_TOKEN = 0x1, CKA_PRIVATE = 0x2, CKA_LABEL = 0x3, CKA_VALUE = 0x11,
@@ -58,7 +62,7 @@ const provider = (label, extra = {}) =>
   new Pkcs11Provider({ libraryPath: MODULE, slot: slotIndex, pin: PIN, keyLabel: label, kid: label, ...extra });
 
 test.before(() => {
-  if (!MODULE) return;
+  if (skip) return;
   const require = createRequire(import.meta.url);
   const pkcs11js = require("pkcs11js");
   p11 = new pkcs11js.PKCS11();
@@ -70,7 +74,7 @@ test.before(() => {
 });
 
 test.after(() => {
-  if (!MODULE) return;
+  if (skip) return;
   for (const h of created) { try { p11.C_DestroyObject(session, h); } catch { /* already gone */ } }
 });
 

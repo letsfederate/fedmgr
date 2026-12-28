@@ -125,10 +125,9 @@ jobs:
             --test-reporter=junit --test-reporter-destination=../../test-results/hsm/kms-hsm.junit.xml \
             test/pkcs11.test.mjs test/pkcs11-mldsa.test.mjs | tee ../../test-results/hsm/kms-hsm.spec.txt
           rc=${PIPESTATUS[0]}
-          # A missing module makes these tests SKIP, not fail: treat that as a failure here.
-          if grep -aq "not set — skipping" ../../test-results/hsm/kms-hsm.spec.txt; then
-            echo "::error::HSM tests were skipped — the SoftHSM module was not picked up"; exit 1
-          fi
+          # A missing module or PIN makes these tests SKIP, not fail. Check the
+          # JUnit report structurally: exactly 13 executed, 0 failed, 0 skipped.
+          node ../../scripts/ci/check-junit.mjs ../../test-results/hsm/kms-hsm.junit.xml --expect-tests 13 || exit 1
           exit $rc
 
       - name: Publish the HSM test summary

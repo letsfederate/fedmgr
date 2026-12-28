@@ -129,9 +129,6 @@ hsmTest("signJwt() produces a JWS that verifies against the JWKS public key", as
   assert.equal(verified.sub, "https://leaf.example.org");
 });
 
-hsmTest("Pkcs11Provider: throws useful error when pkcs11js not installed", async () => {
-  // This test can only realistically be run in an env without pkcs11js.
-  // Skip if we're already in an HSM-enabled environment (pkcs11js likely installed).
-  // Included for documentation; in CI it's always skipped anyway.
-  test.skip("pkcs11js availability check — manual only");
-});
+// (A placeholder "pkcs11js not installed" test that only ever called
+// test.skip, with no assertion, was removed: it could never run, and the HSM
+// CI job now requires zero skips.)
