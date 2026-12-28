@@ -184,7 +184,7 @@ HSM tests run in CI on SoftHSM built with ML-DSA; `engines` requires Node
 24.7. Still open:
 
 - **OpenBao Transit:** no ML-DSA signing upstream yet, so the openbao provider
-  stays EC/RSA and refuses to sign under `pqc`.
+  signs RS256 only and refuses to sign under `pqc`.
 - **Lab under `pqc`:** the lab still mints EC keys with step-cli and is pinned
   to `transition`; an end-to-end run under `pqc` hasn't been done.
 - **Composite support (c):** revisit when the draft is an RFC.
