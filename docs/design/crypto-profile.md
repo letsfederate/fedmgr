@@ -43,7 +43,8 @@ crypto.
 - **Key minting:**
   - `mintLeafKeypair()` (used by `fedmgr entity`) follows the profile.
   - `fedmgr keys init softkms` (`--alg`, `--name`) mints with Node instead of
-    step-cli and writes the private key only as a PBES2-HS512+A256KW JWE.
+    step-cli and writes the private key only as a PBES2-HS512+A256KW JWE with
+  600,000 iterations (`p2c`; checked by `kms/test/public-jwk.test.mjs`).
   - `fedmgr keys decrypt` reads it back to a 0600 tmpfs file.
   - `scripts/tmi-keys-init.sh` and `tmi-decrypt.sh` use these. Setting
     `KEY_CURVE` keeps the old step-cli EC path.
@@ -58,7 +59,9 @@ crypto.
   under `pqc` hasn't been checked end to end yet.
 - **Outside fedmgr:** IdP access tokens at waypoint, TLS certificates and
   cosign/Sigstore are set by those parties. The profile covers federation
-  signing.
+  signing. The waypoint OAuth edge has its own explicit allowlist,
+  `WAYPOINT_OIDC_ALGS` (default: asymmetric algs only, never `none` or HMAC),
+  so it can be narrowed to ML-DSA once the IdP signs PQC.
 - **Tests:** existing classic-fixture tests opt into `transition` on their
   first line. New tests cover the `pqc` default directly (`crypto-profile.test.mjs`
   in kms, oidf-verify, fedmgr and fedmgr-mcp, plus waypoint's

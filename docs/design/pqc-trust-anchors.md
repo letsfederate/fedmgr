@@ -11,9 +11,12 @@ the verifier must enforce that with an algorithm policy on the anchor.
 Otherwise "PQC anchor" doesn't mean "PQC chain" (C3).
 
 "Hybrid" in the two-anchor sense, with a classic anchor and a PQC anchor in
-parallel, is a **migration bridge, not a security property**. A relying party
-(RP) that trusts both anchors accepts either chain, so it is only as strong as
-the classic one (D3). Composite signatures are the only way to get both
+parallel, is a **migration bridge, not a security property**. Call it
+migration, not hybrid assurance. A relying party (RP) that trusts both anchors
+accepts either chain, so it is only as strong as the classic one (D3), and a
+chain that succeeds through the classic anchor carries no PQC assurance. To
+tell which happened, read `ChainResult.trustAnchor`, `ChainResult.signatures`
+and `ChainResult.posture` together. Composite signatures are the only way to get both
 algorithms into one OpenID Federation statement, and nothing can verify them
 yet (E1).
 
@@ -175,21 +178,31 @@ registry's `_meta` (A2), so PQC marks need a fetch-by-reference endpoint.
 
 ## Not done (follow-ups)
 
-- **ta-server chain verifier:** `importFirstKey` still uses the first
-  importable key, so a hybrid key set whose second key signed fails there. Give
-  it the same header-alg candidate selection as `oidf-verify`. It inherits the
-  wider allowlist but has no ML-DSA test.
-- **Key minting:** no CLI path mints ML-DSA keys yet. `mintLeafKeypair(alg)`
-  accepts `"ML-DSA-65"`, but `scripts/tmi-keys-init.sh` (step-cli) only makes
-  EC keys.
+Done since this note was first written: the ta-server chain verifier picks
+keys by header alg and kid; `fedmgr keys init softkms` mints ML-DSA keys; the
+HSM tests run in CI on SoftHSM built with ML-DSA; `engines` requires Node
+24.7. Still open:
+
 - **OpenBao Transit:** no ML-DSA signing upstream yet, so the openbao provider
-  stays EC/RSA.
-- **Node version:** WebCrypto ML-DSA needs Node >= 24.7, but `engines` still
-  says >=24.0.
-- **HSM test image:** `deploy/lab/Dockerfile.softhsm-test` uses node22 and
-  distro SoftHSM without ML-DSA. It needs the source build below to run
-  `test:hsm:mldsa` in CI.
+  stays EC/RSA and refuses to sign under `pqc`.
+- **Lab under `pqc`:** the lab still mints EC keys with step-cli and is pinned
+  to `transition`; an end-to-end run under `pqc` hasn't been done.
 - **Composite support (c):** revisit when the draft is an RFC.
+
+## Upgrading from 0.0.2
+
+- With `FEDMGR_CRYPTO_PROFILE` unset, the default is now `pqc`. Existing EC
+  keys stop signing, classic federations stop verifying, and the OpenBao
+  provider refuses to sign. Set `FEDMGR_CRYPTO_PROFILE=transition` before
+  upgrading to keep classic operation, then rotate to ML-DSA.
+- Under `transition`, newly generated keys are ML-DSA-65; existing EC keys
+  keep working.
+- Private keys written by `fedmgr keys init softkms` on this branch before the
+  PBES2 fix used 2,048 iterations instead of 600,000. Re-encrypt them
+  (`fedmgr keys decrypt`, then encrypt again) or mint new ones.
+- The waypoint OAuth edge has its own allowlist (`WAYPOINT_OIDC_ALGS`), not the
+  federation profile: IdP tokens are signed by the IdP. The default is
+  asymmetric algs only (RS, PS, ES, EdDSA, ML-DSA); `none` and HMAC are refused.
 
 ## SoftHSM with ML-DSA (for `npm run test:hsm:mldsa -w @letsfederate/kms`)
 
