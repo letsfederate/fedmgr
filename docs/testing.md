@@ -164,6 +164,8 @@ deploy/lab/verify-durability.sh          # exit 0 = the TA db survived down → 
   and it never runs for PRs from forks. Each run uses paid OpenAI API credit.
   For a one-off check of a single claim, fill in `.github/codex/one-off-prompt.md`
   and run `codex exec - < .github/codex/one-off-prompt.md` from a checkout (read-only by default).
+  For a full independent pass on the branch, use `.github/codex/release-pass-prompt.md`
+  (`codex exec --sandbox workspace-write - < .github/codex/release-pass-prompt.md` so it can run the tests).
 - **TypeScript type-check:** build on Node 22.
 - **SBOM:** generated on `main` only, after the package tests pass.
 
