@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import { Waypoint } from "./mux.js";
 import { sdkConnector } from "./connector.js";
 import { kmsTrustValidator } from "./trust-validator.js";
-import { makeOAuthEdge } from "./oauth-edge.js";
+import { makeOAuthEdge, parseOAuthAlgs } from "./oauth-edge.js";
 import { startHttpWaypoint } from "./http-server.js";
 import { log, initTelemetrySdk } from "./telemetry.js";
 import type { WaypointConfig } from "./types.js";
@@ -33,7 +33,7 @@ async function loadConfig(): Promise<WaypointConfig> {
   return cfg;
 }
 
-function oauthConfig(): { issuer: string; audience: string; jwksUri: string } {
+function oauthConfig(): { issuer: string; audience: string; jwksUri: string; algorithms: readonly string[] } {
   const issuer = process.env["WAYPOINT_OIDC_ISSUER"];
   const audience = process.env["WAYPOINT_OIDC_AUDIENCE"];
   const jwksUri = process.env["WAYPOINT_OIDC_JWKS_URI"];
@@ -42,7 +42,7 @@ function oauthConfig(): { issuer: string; audience: string; jwksUri: string } {
       "[TRUST:FAIL] OAuth edge requires WAYPOINT_OIDC_ISSUER, WAYPOINT_OIDC_AUDIENCE, WAYPOINT_OIDC_JWKS_URI"
     );
   }
-  return { issuer, audience, jwksUri };
+  return { issuer, audience, jwksUri, algorithms: parseOAuthAlgs(process.env["WAYPOINT_OIDC_ALGS"]) };
 }
 
 async function main(): Promise<void> {
