@@ -14,7 +14,7 @@
  * fetch the TA's JWKS to check the signature.
  */
 
-import { type KeyProvider } from "@letsfederate/kms";
+import { type KeyProvider, toPublicJwk } from "@letsfederate/kms";
 import { type JWK } from "jose";
 
 export type SubordinateConfig = {
@@ -30,19 +30,12 @@ export type SubordinateConfig = {
   ttlSeconds?: number;
 };
 
-/** Private JWK fields that must never appear in a signed subordinate statement. */
-const PRIVATE_JWK_FIELDS = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"] as const;
-
 /**
  * Strip private key material from a JWK before embedding it in a signed statement.
  * Prevents accidental private key disclosure in published federation documents.
  */
 function stripPrivateFields(jwk: JWK): JWK {
-  const pub = { ...jwk };
-  for (const field of PRIVATE_JWK_FIELDS) {
-    delete (pub as Record<string, unknown>)[field];
-  }
-  return pub;
+  return toPublicJwk(jwk);
 }
 
 /**

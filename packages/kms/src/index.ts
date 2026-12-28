@@ -8,6 +8,7 @@ import {
 } from "jose";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { toPublicJwk } from "./jwk-public.js";
 
 // ---------------------------------------------------------------------------
 // JWS algorithm policy
@@ -158,8 +159,8 @@ export class SoftKmsProvider implements KeyProvider {
     // Strip any private fields before serving. Public JWK file should already
     // contain only public params, but we defensively remove `d` (EC) and
     // `priv` (AKP/ML-DSA seed) so a mis-provisioned file can't leak a key.
-    const { d: _d, priv: _priv, ...pubOnly } = this._pub as JWK & { d?: string; priv?: string };
-    return { keys: [{ ...pubOnly, kid: await this.kid() }] };
+    // Allowlist projection: only public members survive (see jwk-public.ts).
+    return { keys: [{ ...toPublicJwk(this._pub as JWK), kid: await this.kid() }] };
   }
 
   async signJwt(
@@ -250,7 +251,7 @@ export class EphemeralKeyProvider implements KeyProvider {
   }
 
   async jwks(): Promise<{ keys: JWK[] }> {
-    return { keys: [(await this.pair()).pub] };
+    return { keys: [toPublicJwk((await this.pair()).pub)] };
   }
 
   async signJwt(payload: JWTPayload, additionalHeader: Record<string, unknown> = {}): Promise<string> {
@@ -270,6 +271,7 @@ export class EphemeralKeyProvider implements KeyProvider {
 // Per Decision 2: CI uses SoftKMS only; PKCS#11 tests are integration-gated.
 // ---------------------------------------------------------------------------
 
+export { toPublicJwk, toPublicJwks, selectVerificationKeys, PublicJwkError } from "./jwk-public.js";
 export { Pkcs11Provider, type Pkcs11Config, type Pkcs11Alg } from "./providers/pkcs11.js";
 export {
   OpenBaoTransitProvider,
@@ -318,6 +320,7 @@ export {
   generateSigningKeyPair,
   encryptPrivateJwk,
   decryptPrivateJwk,
+  PBES2_ITERATIONS,
   type GeneratedKeyPair,
 } from "./keygen.js";
 import { assertSigningAlgAllowed, type CryptoProfile } from "./crypto-profile.js";

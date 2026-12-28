@@ -18,7 +18,7 @@ import {
   calculateJwkThumbprint,
   type JWK,
 } from "jose";
-import { jwsAlgForJwk, defaultSigningAlg } from "@letsfederate/kms";
+import { jwsAlgForJwk, defaultSigningAlg, toPublicJwk } from "@letsfederate/kms";
 
 export interface LeafKeypair {
   publicJwk: JWK;
@@ -105,7 +105,7 @@ export async function buildLeafEntityConfig(opts: LeafEntityConfigOptions): Prom
     sub: opts.entityId,
     iat: now,
     exp: now + ttl,
-    jwks: { keys: [opts.publicJwk] },
+    jwks: { keys: [toPublicJwk(opts.publicJwk)] },
     authority_hints: opts.authorityHints,
     metadata,
   };
