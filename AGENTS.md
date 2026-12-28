@@ -16,10 +16,18 @@ CI (`.github/codex/verify-prompt.md`). Flag only real defects (P0 or P1), each
 with a file and line.
 
 ### Crypto profile and algorithms
-- `FEDMGR_CRYPTO_PROFILE` defaults to `pqc`, which accepts and signs ML-DSA-44/65/87 only. `transition` (all) and `legacy` (EC only) are opt-in. An unknown value must throw, never fall back.
-- No code path signs or verifies with an algorithm outside `acceptedJwsAlgs()` for the active profile. `none`, HMAC and RSA-PSS are never accepted.
-- Verifiers check the JWS header `alg` against the allowlist and only try keys whose `alg` equals it. No first-key fallback, no `kty` guessing.
-- An AKP (ML-DSA) JWK must carry `alg`. Served JWKS never contain `priv` or `d`.
+Scope: the profile governs **federation trust**: entity and subordinate
+statements, trust marks, MCP invocation tokens and the keys fedmgr signs with.
+Two deliberate exceptions are listed below; anything else outside the profile
+is a defect.
+
+- `FEDMGR_CRYPTO_PROFILE` defaults to `pqc`, which accepts and signs ML-DSA-44/65/87 only. `transition` (EC and ML-DSA) and `legacy` (EC only) are opt-in. An unknown value must throw, never fall back.
+- Federation verifiers and signers use only `acceptedJwsAlgs()` for the active profile. `none` and HMAC are never accepted anywhere.
+- Exception 1, OpenBao Transit: Transit has no ML-DSA, so `OpenBaoTransitProvider` signs RS256 only. It must refuse to sign under `pqc`, and fedmgr-mcp accepts RS256 only outside `pqc`, for that path.
+- Exception 2, the waypoint OAuth edge: access tokens are signed by the user's IdP, not by fedmgr, so the edge uses its own explicit allowlist (`WAYPOINT_OIDC_ALGS`, default `OAUTH_DEFAULT_ALGS`: RS*, PS*, ES*, EdDSA, ML-DSA). It must never accept `none` or HMAC, and it is never used for federation trust decisions.
+- Verifiers check the JWS header `alg` against the allowlist and only try keys whose `alg` equals it, with a key whose `kid` matches the header first. No first-key fallback.
+- Key alg comes from the JWK's own `alg`. The one inference allowed is an EC key with no `alg`, from its curve (P-256 → ES256, P-384 → ES384, P-521 → ES512, one alg per curve per RFC 7518), and the result must still equal the header alg and pass the allowlist. An AKP (ML-DSA) JWK must carry `alg` and is never inferred.
+- Published JWKS go through `toPublicJwk()` (an allowlist of public members per `kty`), so `priv`, `d` and other private members never appear.
 
 ### Trust anchors and chains
 - `PinnedAnchor.algorithms` is enforced on every statement in the chain and on trust marks checked against that anchor.

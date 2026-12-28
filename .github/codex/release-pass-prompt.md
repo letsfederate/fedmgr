@@ -25,16 +25,19 @@ C1. FEDMGR_CRYPTO_PROFILE defaults to "pqc". Under pqc, acceptedJwsAlgs() is
     "transition" accepts classic and PQC; "legacy" accepts EC only and signs ES512.
     An unknown or misspelled value throws (no silent fallback).
     Look at: packages/kms/src/crypto-profile.ts, packages/oidf-verify/src/verify.ts
-C2. Under pqc, NO verifier in the repo accepts a classic signature (ES256/384/512,
-    RS256, PS*, EdDSA, HS*, none). Search every jwtVerify / compactVerify /
-    flattenedVerify / importJWK call site (rg -n "Verify\(|importJWK" packages services)
-    and check each passes an algorithms allowlist derived from the profile.
-    Pay attention to fedmgr-mcp (it adds RS256 outside pqc), ta-server,
-    tmi-server, waypoint and ssc-attest.
-C3. Verifiers only try keys whose JWK alg equals the JWS header alg; there is no
-    first-key fallback, no kty-based guessing, and a matching kid is preferred.
-    Try to build a JWKS (classic key first, ML-DSA second, or a key with the
-    right kty but wrong alg) that makes verification pick the wrong key.
+C2. Under pqc, no FEDMGR TRUST verifier (statements, trust marks, MCP invocation
+    tokens) accepts a classic signature (ES256/384/512, RS256, PS*, EdDSA, HS*, none).
+    Search every jwtVerify / compactVerify / flattenedVerify / importJWK call site
+    (rg -n "Verify\(|importJWK" packages services) and check each passes an
+    algorithms allowlist derived from the profile. The two deliberate exceptions
+    are in AGENTS.md (OpenBao RS256 outside pqc; the waypoint OAuth edge's own
+    WAYPOINT_OIDC_ALGS allowlist, which must still refuse none and HMAC). Judge
+    the exceptions against their stated rules, and flag any OTHER exception.
+C3. Verifiers only try keys whose JWK alg equals the JWS header alg, with a
+    matching kid first, and never fall back to the first key. The one allowed
+    inference is an EC key without alg, from its curve (AGENTS.md). Try to build
+    a JWKS (classic key first, ML-DSA second, a key with the right kty but wrong
+    alg, an AKP key without alg) that makes verification pick the wrong key.
 C4. A pinned anchor's algorithms policy (PinnedAnchor.algorithms) is enforced on
     EVERY statement in the chain (leaf EC, subordinate statements, anchor EC)
     and on trust marks validated against that anchor. A PQC-only anchor never
