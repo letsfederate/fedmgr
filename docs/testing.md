@@ -162,6 +162,8 @@ deploy/lab/verify-durability.sh          # exit 0 = the TA db survived down → 
   and the `codex-verdict` artifact, and the job fails unless the verdict is `PASS`.
   It is skipped, with a notice, until the `OPENAI_API_KEY` repository secret exists,
   and it never runs for PRs from forks. Each run uses paid OpenAI API credit.
+  For a one-off check of a single claim, fill in `.github/codex/one-off-prompt.md`
+  and run `codex exec - < .github/codex/one-off-prompt.md` from a checkout (read-only by default).
 - **TypeScript type-check:** build on Node 22.
 - **SBOM:** generated on `main` only, after the package tests pass.
 
