@@ -40,13 +40,16 @@ export async function generateSigningKeyPair(
 }
 
 const PBES2_ALG = "PBES2-HS512+A256KW";
-const PBES2_ITERATIONS = 600_000;
+export const PBES2_ITERATIONS = 600_000;
 
 /** Encrypt a private JWK under a passphrase (compact PBES2 JWE). */
 export async function encryptPrivateJwk(privateJwk: JWK, passphrase: string): Promise<string> {
   if (!passphrase) throw new Error("encryptPrivateJwk: empty passphrase");
   return new CompactEncrypt(new TextEncoder().encode(JSON.stringify(privateJwk)))
-    .setProtectedHeader({ alg: PBES2_ALG, enc: "A256GCM", cty: "jwk+json", p2c: PBES2_ITERATIONS })
+    .setProtectedHeader({ alg: PBES2_ALG, enc: "A256GCM", cty: "jwk+json" })
+    // jose takes the PBES2 count from the key management parameters; a `p2c`
+    // in the protected header input is ignored (it would silently use 2,048).
+    .setKeyManagementParameters({ p2c: PBES2_ITERATIONS })
     .encrypt(new TextEncoder().encode(passphrase));
 }
 
