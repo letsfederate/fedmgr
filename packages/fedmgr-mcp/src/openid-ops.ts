@@ -17,7 +17,7 @@
  */
 import { createHash } from "node:crypto";
 import { importJWK, jwtVerify, type JWK } from "jose";
-import { acceptedJwsAlgs, cryptoProfileFromEnv } from "@letsfederate/kms";
+import { acceptedJwsAlgs, cryptoProfileFromEnv, selectVerificationKeys } from "@letsfederate/kms";
 import { type KeyProvider } from "@letsfederate/kms";
 import { signEntityStatement } from "@letsfederate/ta-server/federation/entity-statements";
 import { signSubordinateStatement } from "@letsfederate/ta-server/federation/subordinate-statements";
@@ -173,32 +173,6 @@ export async function provisionMcpTrustCircle(opts: {
 }
 
 /**
- * Derive the JWS verification algorithm from a public JWK.
- *
- * AI-NOTE: the alg MUST match the key type. The real Trust Anchor / Trust Mark
- * Issuer sign ES256 (EC P-256, via SoftKmsProvider); the in-memory OpenBao
- * transit path signs RS256. Hardcoding either one silently breaks verification
- * of the other — this was review Finding #5. Prefer the JWK's own `alg`, then
- * fall back to a kty/crv-based inference.
- */
-function jwsAlgForJwk(jwk: JWK): string {
-  if (jwk.alg) return jwk.alg;
-  switch (jwk.kty) {
-    case "EC":
-      return jwk.crv === "P-384" ? "ES384" : jwk.crv === "P-521" ? "ES512" : "ES256";
-    case "RSA":
-      return "RS256";
-    case "OKP":
-      return "EdDSA";
-    case "AKP":
-      // ML-DSA keys always carry their alg (RFC 9964); never guess a parameter set.
-      throw new Error("AKP (ML-DSA) JWK has no alg — cannot infer the parameter set");
-    default:
-      throw new Error(`cannot infer JWS algorithm for kty=${String(jwk.kty)}`);
-  }
-}
-
-/**
  * Algs this verifier accepts: the crypto profile's set (ML-DSA only under the
  * default pqc profile), plus RS256 outside pqc for the OpenBao Transit path,
  * which has no ML-DSA signing yet (review Finding #5).
@@ -208,9 +182,32 @@ function verifyAlgs(): string[] {
   return [...acceptedJwsAlgs(profile), ...(profile === "pqc" ? [] : ["RS256"])];
 }
 
-/** Import a public JWK for signature verification with the correct algorithm. */
-async function importVerifyKey(jwk: JWK) {
-  return importJWK(jwk, jwsAlgForJwk(jwk));
+/**
+ * Verify `jws` against a key set: only keys whose alg equals the header alg
+ * are tried, a matching kid first. A key that fails only on the signature is
+ * skipped; any other failure (claims, expiry) is reported at once. Never picks
+ * "the first key" (hybrid and rotated key sets verify in any order).
+ */
+async function verifyWithKeySet(
+  jws: string,
+  keys: readonly JWK[] | undefined,
+  options: Parameters<typeof jwtVerify>[2],
+  what: string,
+) {
+  if (!keys || keys.length === 0) throw new Error(`${what}: key set is empty`);
+  const { alg, keys: candidates } = selectVerificationKeys(keys, jws);
+  if (candidates.length === 0) throw new Error(`${what}: no key for alg ${alg}`);
+  let lastErr: unknown;
+  for (const jwk of candidates) {
+    try {
+      return await jwtVerify(jws, await importJWK(jwk, alg), options);
+    } catch (err) {
+      lastErr = err;
+      if ((err as { code?: string }).code === "ERR_JWS_SIGNATURE_VERIFICATION_FAILED") continue;
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 /**
@@ -256,42 +253,40 @@ export async function validateMcpInvocation(opts: {
   try {
     // 1. Trust Anchor key. SECURITY (#8): guard the array access rather than
     //    dereferencing keys[0] on a possibly-empty/absent array.
-    const taJwk = opts.trustAnchorJwks?.keys?.[0];
-    if (!taJwk) throw new Error("trust anchor JWKS has no keys");
-    const taKey = await importVerifyKey(taJwk); // (#5) alg derived from the JWK
+    //    Keys are picked per token by header alg and kid (hybrid/rotated sets).
+    const taKeys = opts.trustAnchorJwks?.keys;
+    if (!taKeys || taKeys.length === 0) throw new Error("trust anchor JWKS has no keys");
 
     // 2. Subordinate statement: the TA vouches for the subject's keys + metadata.
     //    SPEC: OIDF Subordinate Statements — these carry no `aud`. Audience
     //    binding is enforced on the invocation token below, NOT here. The prior
     //    `audience`-then-`.catch(retry)` pattern was a no-op that masked intent
     //    (review Finding #4).
-    const subordinate = await jwtVerify(opts.subordinateStatement, taKey, { algorithms: verifyAlgs() });
+    const subordinate = await verifyWithKeySet(opts.subordinateStatement, taKeys, { algorithms: verifyAlgs() }, "subordinate statement");
     checks.subordinateSignatureValid = true;
 
     // 3. Subject key from the subordinate (#8 guard before dereference).
-    const subjectJwk = (subordinate.payload["jwks"] as { keys?: JWK[] } | undefined)
-      ?.keys?.[0];
-    if (!subjectJwk) throw new Error("subordinate statement has no subject jwks");
-    const subjectKey = await importVerifyKey(subjectJwk);
+    const subjectKeys = (subordinate.payload["jwks"] as { keys?: JWK[] } | undefined)?.keys;
+    if (!subjectKeys || subjectKeys.length === 0) throw new Error("subordinate statement has no subject jwks");
 
     // 4. Entity self-statement: the subject signs its own configuration
     //    (iss === sub === the subject entity id).
     const subjectEntityId = subordinate.payload.sub as string;
-    const entity = await jwtVerify(opts.entityStatement, subjectKey, {
+    const entity = await verifyWithKeySet(opts.entityStatement, subjectKeys, {
       algorithms: verifyAlgs(),
       issuer: subjectEntityId,
       subject: subjectEntityId,
-    });
+    }, "entity statement");
     checks.entitySelfStatementValid = true;
     entityId = (entity.payload.sub as string | undefined) ?? null;
 
     // 5. Invocation token: issued by the TA/issuer. Verify signature + issuer
     //    here; evaluate audience as a CHECK (not a hard `audience:` assertion)
     //    so a mismatch yields a verdict instead of a thrown error (#4, #8).
-    const access = await jwtVerify(opts.invocationToken, taKey, {
+    const access = await verifyWithKeySet(opts.invocationToken, taKeys, {
       algorithms: verifyAlgs(),
       issuer: subordinate.payload.iss as string,
-    });
+    }, "invocation token");
     checks.invocationSignatureValid = true;
     const aud = access.payload.aud;
     checks.invocationAudienceValid = Array.isArray(aud)

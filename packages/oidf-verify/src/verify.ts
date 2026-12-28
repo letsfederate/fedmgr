@@ -226,7 +226,10 @@ export function chainPosture(signatures: SignatureRecord[]): ChainPosture {
 /**
  * alg for a candidate JWK, or undefined when the key can't verify anything
  * under `allowed`: its own `alg` if allowed and coherent with its kty,
- * else (EC only) from its curve. ML-DSA keys always carry `alg` (RFC 9964).
+ * else (EC only) from its curve. Curve inference is deliberate: an EC key has
+ * exactly one JWS alg per curve (RFC 7518 §3.4), many federation JWKS omit
+ * `alg`, and the result must still equal the header alg and pass the
+ * allowlist. ML-DSA keys always carry `alg` (RFC 9964) and are never inferred.
  */
 function algForCandidateJwk(jwk: JWK, allowed: readonly string[]): string | undefined {
   let alg: string | undefined;
@@ -261,8 +264,11 @@ async function verifyAgainstJwks(
   const keys = jwks?.keys ?? [];
   if (keys.length === 0) throw new VerifyError("no candidate keys");
   let headerAlg: string;
+  let headerKid: string | undefined;
   try {
-    headerAlg = String(decodeProtectedHeader(jws).alg);
+    const h = decodeProtectedHeader(jws);
+    headerAlg = String(h.alg);
+    headerKid = typeof h.kid === "string" ? h.kid : undefined;
   } catch {
     throw new VerifyError("token rejected: malformed JWS header");
   }
@@ -270,7 +276,11 @@ async function verifyAgainstJwks(
     throw new VerifyError(`token rejected: alg ${headerAlg} is not allowed (allowed: ${allowed.join(", ")})`);
   }
   let sawMismatch = false;
-  for (const jwk of keys) {
+  // A key whose kid matches the header is tried first (rotation, hybrid sets).
+  const ordered = headerKid
+    ? [...keys.filter((k) => k.kid === headerKid), ...keys.filter((k) => k.kid !== headerKid)]
+    : keys;
+  for (const jwk of ordered) {
     const alg = algForCandidateJwk(jwk, allowed);
     if (!alg || alg !== headerAlg) continue; // not a verifier for this signature
     let key: Awaited<ReturnType<typeof importJWK>>;
