@@ -144,9 +144,15 @@ test("#8 empty trust-anchor JWKS → trusted:false with an error, no throw", asy
 test("#8 tampered invocation token → trusted:false, no throw", async () => {
   const { circle, taJwks } = await buildEs256Circle();
   const reg = circle.registrations[0];
-  // Corrupt the signature segment of the compact JWS.
+  // Corrupt the signature deterministically: flip one byte of the DECODED
+  // signature and re-encode. (Editing the last base64url characters can change
+  // only padding bits and leave the bytes the same, which made this flaky.)
   const parts = circle.invocationToken.split(".");
-  parts[2] = parts[2].slice(0, -2) + (parts[2].endsWith("A") ? "BB" : "AA");
+  const sig = Buffer.from(parts[2], "base64url");
+  const tampered = Buffer.from(sig);
+  tampered[0] ^= 0x01;
+  assert.notDeepEqual(tampered, sig, "tampered signature bytes must differ");
+  parts[2] = tampered.toString("base64url");
   const result = await validateMcpInvocation({
     trustAnchorJwks: taJwks,
     subordinateStatement: reg.subordinateStatement,
