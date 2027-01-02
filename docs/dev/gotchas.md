@@ -39,8 +39,8 @@ rm -rf node_modules && npm install               # clean repair
 ```
 
 ## Guard: Node version + npm 11 native rebuilds
-Runtime and `engines` are **Node 24** (OpenSSL 3.5 — gives native ML-KEM/ML-DSA
-for the PQC path). Two gotchas after upgrading Node:
+Runtime and `engines` are **Node >= 24.7** (OpenSSL 3.5 — gives native ML-KEM/ML-DSA
+for the PQC path; CI runs 24 and 26). npm only warns on an older Node (no `engine-strict`), but `fedmgr doctor` fails it. Two gotchas after upgrading Node:
 - **npm 11 skips install scripts by default** (a security gate). A plain
   `npm install` will NOT rebuild native addons — you'll see
   `npm warn allow-scripts`. Rebuild the ABI-sensitive ones explicitly:

@@ -50,13 +50,15 @@ function have(bin: string): boolean {
 
 function checkNode(): Check {
   const v = process.versions.node;
-  const major = Number(v.split(".")[0]);
-  return major >= 22
-    ? { name: "node", status: "ok", detail: `v${v}`, required: true }
+  const [major, minor] = v.split(".").map(Number);
+  // WebCrypto ML-DSA (the default "pqc" crypto profile) needs Node >= 24.7.
+  const pqcCapable = major > 24 || (major === 24 && minor >= 7);
+  return pqcCapable
+    ? { name: "node", status: "ok", detail: `v${v} (ML-DSA capable)`, required: true }
     : {
         name: "node",
-        status: "warn",
-        detail: `v${v} (engines want >=22; tests run on 18 but images use node:22)`,
+        status: "fail",
+        detail: `v${v}: Node >= 24.7 is required (WebCrypto ML-DSA for the default pqc crypto profile)`,
         required: true,
       };
 }
