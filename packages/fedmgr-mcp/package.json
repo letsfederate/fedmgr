@@ -25,19 +25,19 @@
     "pretest": "npm run build --silent"
   },
   "dependencies": {
-    "@letsfederate/kms": "*",
-    "@letsfederate/oidf-verify": "*",
-    "@letsfederate/ta-server": "*",
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@opentelemetry/api": "^1.9.1",
-    "commander": "^12.0.0",
-    "jose": "^6.2.8"
+    "@letsfederate/kms": "^0.0.2",
+    "@letsfederate/oidf-verify": "^0.0.2",
+    "@letsfederate/ta-server": "^0.0.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@opentelemetry/api": "^1.10.0",
+    "commander": "^12.1.0",
+    "jose": "^6.3.1"
   },
   "devDependencies": {
-    "@letsfederate/tmi-server": "*",
-    "@types/node": "^24.0.0",
-    "tsx": "^4.7.0",
-    "typescript": "^5.4.0"
+    "@letsfederate/tmi-server": "^0.0.1",
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.18",
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": ">=24.7.0 <27.0.0"
