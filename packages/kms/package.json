@@ -43,21 +43,22 @@
     "build": "tsc -b",
     "test": "node --test test/*.test.mjs",
     "test:hsm": "SOFTHSM2_MODULE=${SOFTHSM2_MODULE} PKCS11_PIN=${PKCS11_PIN:-testpin} PKCS11_KEY_LABEL=${PKCS11_KEY_LABEL:-kms-test-key} node --test test/pkcs11.test.mjs",
+    "test:hsm:mldsa": "SOFTHSM2_MLDSA_MODULE=${SOFTHSM2_MLDSA_MODULE} PKCS11_MLDSA_PIN=${PKCS11_MLDSA_PIN} node --test test/pkcs11-mldsa.test.mjs",
     "test:report": "node --test test/*.test.mjs --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=../../test-results/kms.junit.xml",
     "test:hsm:report": "SOFTHSM2_MODULE=${SOFTHSM2_MODULE} node --test test/pkcs11.test.mjs --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=../../test-results/kms-hsm.junit.xml",
     "prepublishOnly": "npm run build && npm test",
     "pretest": "npm run build --silent"
   },
   "dependencies": {
-    "jose": "^6.2.8",
-    "pkcs11js": "^2.1.6"
+    "jose": "^6.3.1",
+    "pkcs11js": "^2.1.7"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "typescript": "^5.4.0"
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3"
   },
   "engines": {
-    "node": ">=24.0.0 <27.0.0"
+    "node": ">=24.7.0 <27.0.0"
   },
   "license": "Apache-2.0"
 }

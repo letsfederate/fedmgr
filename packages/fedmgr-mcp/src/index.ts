@@ -22,7 +22,7 @@ import {
 } from "@letsfederate/kms";
 // SSRF guard — single source of truth lives in @letsfederate/kms (Finding #10).
 import { assertSafeUrl, UrlSafetyError } from "@letsfederate/kms";
-import { MemoryOpenBaoTransitClient, OpenBaoTransitProvider } from "@letsfederate/kms";
+import { EphemeralKeyProvider } from "@letsfederate/kms";
 // Trust decisions route through the shared §10 verifier — never the presenter's
 // jku, always a pinned anchor with per-hop key binding.
 import {
@@ -593,11 +593,9 @@ async function toolProvisionMcpTrustCircle(args: Record<string, unknown>): Promi
   const endpointBase = String(args["endpoint_base"] ?? "https://mcp.local");
   const subject = String(args["subject"] ?? "claude-code");
   const trustAnchorEntityId = String(args["trust_anchor_entity_id"] ?? DEFAULT_TRUST_ANCHOR_ID);
-  const ta = new OpenBaoTransitProvider({
-    issuer: trustAnchorEntityId,
-    keyName: "fedmgr-mcp-local-ta",
-    client: new MemoryOpenBaoTransitClient(),
-  });
+  // In-memory keys for a throwaway local circle. The alg follows the crypto
+  // profile (ML-DSA-65 under the default pqc profile, ES512 under legacy).
+  const ta = new EphemeralKeyProvider({ kid: "fedmgr-mcp-local-ta" });
   const circle = await provisionMcpTrustCircle({
     trustAnchorEntityId,
     trustAnchorKms: ta,
@@ -605,11 +603,7 @@ async function toolProvisionMcpTrustCircle(args: Record<string, unknown>): Promi
     endpointBase,
     subject,
     mcpCount: count,
-    entityKmsFactory: (mcpId) => new OpenBaoTransitProvider({
-      issuer: `${issuerBase.replace(/\/+$/, "")}/mcp/${mcpId}`,
-      keyName: mcpKeyName(mcpId),
-      client: new MemoryOpenBaoTransitClient(),
-    }),
+    entityKmsFactory: (mcpId) => new EphemeralKeyProvider({ kid: mcpKeyName(mcpId) }),
   });
   return JSON.stringify({
     trust_anchor: circle.trustAnchor,

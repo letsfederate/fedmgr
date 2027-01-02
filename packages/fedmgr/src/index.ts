@@ -4,7 +4,7 @@
  * Subcommands:
  *   init                Mint a local trust ecosystem on this machine
  *   doctor              Check the host can mint/run the ecosystem
- *   keys init softkms   Generate encrypted JWK pair via step CLI
+ *   keys init softkms   Mint an encrypted signing key pair (alg from FEDMGR_CRYPTO_PROFILE)
  *   trustmark issue     POST to TMI and print the signed JWS
  *   oci attach          Attach a trustmark as a cosign attestation
  *   search <query>      Semantic search over federation entities

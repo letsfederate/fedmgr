@@ -33,6 +33,36 @@ export interface OAuthEdgeConfig {
    * over jwksUri. Either a key or a jose key-resolver function.
    */
   key?: CryptoKey | KeyObject | Uint8Array | JWTVerifyGetKey;
+  /**
+   * JWS algs accepted on access tokens. Default: OAUTH_DEFAULT_ALGS.
+   * This is deliberately NOT the federation crypto profile: access tokens come
+   * from the user's IdP, which signs with its own (today usually classic) keys,
+   * while FEDMGR_CRYPTO_PROFILE governs federation trust (statements, marks).
+   * Set WAYPOINT_OIDC_ALGS to narrow it, e.g. to ML-DSA once the IdP signs PQC.
+   */
+  algorithms?: readonly string[];
+}
+
+/**
+ * Asymmetric algs only: no `none`, no HMAC (a shared secret has no place at a
+ * public edge, and it blocks key-confusion attacks against RSA/EC keys).
+ */
+export const OAUTH_DEFAULT_ALGS = [
+  "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+  "ES256", "ES384", "ES512", "EdDSA",
+  "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+] as const;
+
+/** Parse a comma-separated alg list; rejects none and HMAC. */
+export function parseOAuthAlgs(raw: string | undefined): readonly string[] {
+  if (!raw || !raw.trim()) return OAUTH_DEFAULT_ALGS;
+  const algs = raw.split(",").map((a) => a.trim()).filter(Boolean);
+  for (const a of algs) {
+    if (!(OAUTH_DEFAULT_ALGS as readonly string[]).includes(a)) {
+      throw new Error(`[TRUST:FAIL] WAYPOINT_OIDC_ALGS: "${a}" is not an accepted asymmetric JWS alg`);
+    }
+  }
+  return algs;
 }
 
 /**
@@ -45,13 +75,15 @@ export function makeOAuthEdge(cfg: OAuthEdgeConfig): OAuthTokenVerifier {
   if (!key) {
     throw new Error("[TRUST:FAIL] OAuth edge requires a jwksUri or a key");
   }
+  const algorithms = cfg.algorithms ?? OAUTH_DEFAULT_ALGS;
+  if (algorithms.length === 0) throw new Error("[TRUST:FAIL] OAuth edge needs at least one accepted alg");
   return {
     async verifyAccessToken(token: string): Promise<AuthInfo> {
       // jose checks signature, issuer, audience, exp/nbf. It throws jose-typed
       // errors on any failure; we normalize those to the SDK's InvalidTokenError
       // so requireBearerAuth returns 401 (a raw error would become a 500 — a
       // server-fault status for attacker-supplied input).
-      const opts = { issuer: cfg.issuer, audience: cfg.audience };
+      const opts = { issuer: cfg.issuer, audience: cfg.audience, algorithms: [...algorithms] };
       let payload;
       try {
         ({ payload } =

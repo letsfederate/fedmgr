@@ -12,7 +12,7 @@
 #   - TMI_PUBLIC_JWK must point to /app/keys/tmi.pub.jwk (bind-mount, read-only).
 # ---------------------------------------------------------------------------
 
-FROM node:22-slim AS builder
+FROM node:24-slim AS builder
 
 WORKDIR /build
 
@@ -40,7 +40,7 @@ RUN npm run build -w @letsfederate/tmi-server
 RUN npm prune --production
 
 # ---------------------------------------------------------------------------
-FROM node:22-slim AS runtime
+FROM node:24-slim AS runtime
 
 RUN addgroup --system tmi && adduser --system --ingroup tmi tmi
 

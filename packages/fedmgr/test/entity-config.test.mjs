@@ -1,3 +1,7 @@
+// Classic (EC/RS256) fixtures: opt into the `transition` crypto profile.
+// The default `pqc` profile refuses classic keys (see crypto-profile tests).
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition";
+
 /**
  * Leaf entity-configuration minting (ADR 0002 G1). The proof that closes the
  * loop: an EC minted by `buildLeafEntityConfig` is a real, resolvable OIDF leaf

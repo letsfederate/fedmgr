@@ -1,3 +1,7 @@
+// Classic (EC/RS256) fixtures: opt into the `transition` crypto profile.
+// The default `pqc` profile refuses classic keys (see crypto-profile tests).
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition";
+
 /**
  * ssc-attest — the binding + gate logic that makes the zero-HIGH/CRITICAL SLA
  * real. Real ES256 signing (no mocked crypto).

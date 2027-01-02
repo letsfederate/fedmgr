@@ -1,3 +1,7 @@
+// Classic (EC/RS256) fixtures: opt into the `transition` crypto profile.
+// The default `pqc` profile refuses classic keys (see crypto-profile tests).
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition";
+
 /**
  * TMI SSC gate decision — the zero-HIGH/CRITICAL SLA enforced in code. An
  * artifact-bound trustmark (image_digest) is only issued with signed SSC

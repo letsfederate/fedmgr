@@ -1,0 +1,100 @@
+name: Lab end to end
+
+# Runs the docker-compose trust lab (registry + TA + TMI + Caddy) end to end:
+# durability check (up, enroll, down, up) plus a smoke check of the live TA and
+# TMI entity configurations. Three legs:
+#   main-classic       main as it stands, EC keys (reference)
+#   branch-transition  this branch, EC keys, FEDMGR_CRYPTO_PROFILE=transition
+#   branch-pqc         this branch, ML-DSA-65 keys, FEDMGR_CRYPTO_PROFILE=pqc
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lab:
+    name: Lab (${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: main-classic
+            target_ref: main
+            profile: ""
+            expect: classic
+          - leg: branch-transition
+            target_ref: ""
+            profile: transition
+            expect: classic
+          - leg: branch-pqc
+            target_ref: ""
+            profile: pqc
+            expect: pqc
+    steps:
+      - name: Check out this branch (tooling)
+        uses: actions/checkout@v4
+        with:
+          path: tooling
+
+      - name: Check out the lab target
+        uses: actions/checkout@v4
+        with:
+          path: target
+          ref: ${{ matrix.target_ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+
+      - name: Build the tooling checkout (for keygen and the smoke check)
+        working-directory: tooling
+        run: npm ci && npm run build -ws --if-present
+
+      - name: Mint ML-DSA-65 lab keys (pqc leg only)
+        if: matrix.profile == 'pqc'
+        env:
+          FEDMGR_CRYPTO_PROFILE: pqc
+        run: |
+          node tooling/packages/fedmgr/dist/bin.js keys init softkms --dir target/services/ta-server/keys --name ta
+          node tooling/packages/fedmgr/dist/bin.js keys init softkms --dir target/services/tmi-server/keys --name tmi
+
+      - name: Lab up, durability check (up, enroll, down, up)
+        working-directory: target
+        env:
+          FEDMGR_CRYPTO_PROFILE: ${{ matrix.profile }}
+        run: |
+          if [ -z "$FEDMGR_CRYPTO_PROFILE" ]; then unset FEDMGR_CRYPTO_PROFILE; fi
+          bash deploy/lab/verify-durability.sh
+
+      - name: Smoke check the live TA and TMI
+        run: node tooling/scripts/ci/lab-smoke.mjs ${{ matrix.expect }} | tee lab-smoke.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Lab end to end: ${{ matrix.leg }}"
+            echo
+            echo '```'
+            cat lab-smoke.txt 2>/dev/null || echo "(smoke check did not run)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Container logs on failure
+        if: failure()
+        working-directory: target
+        run: docker compose -f deploy/lab/docker-compose.yml logs --no-color --tail=200 || true
+
+      - name: Lab down
+        if: always()
+        working-directory: target
+        run: bash deploy/lab/down.sh || true

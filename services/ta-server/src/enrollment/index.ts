@@ -40,7 +40,7 @@ import {
   signSubordinateStatement,
 } from "../federation/subordinate-statements.js";
 // SSRF guard — single source of truth lives in @letsfederate/kms (Finding #10).
-import { assertSafeUrl, UrlSafetyError, jwsAlgForJwk, SUPPORTED_JWS_ALGS } from "@letsfederate/kms";
+import { assertSafeUrl, UrlSafetyError, jwsAlgForJwk, acceptedJwsAlgs, toPublicJwk } from "@letsfederate/kms";
 
 // Maximum JWKS response body size (64 KB) to prevent memory exhaustion
 const JWKS_MAX_BYTES = 64 * 1024;
@@ -278,7 +278,7 @@ export function createEnrollmentRouter(
           const cryptoKey = await importJWK(jwk, jwsAlgForJwk(jwk));
           const { payload } = await jwtVerify(proof_jws, cryptoKey, {
             clockTolerance: 60,
-            algorithms: [...SUPPORTED_JWS_ALGS],
+            algorithms: acceptedJwsAlgs(),
           });
           proofPayload = payload as Record<string, unknown>;
           break;
@@ -337,7 +337,7 @@ export function createEnrollmentRouter(
       store.upsertSubordinate({
         entityId:         enrollment.entityId,
         jwksUrl:          enrollment.jwksUrl,
-        jwks:             { keys: keys as { keys: never[] }["keys"] },
+        jwks:             { keys: (keys as JWK[]).map(toPublicJwk) as { keys: never[] }["keys"] },
         metadata:         null,
         status:           "active",
         isIntermediate:   false,

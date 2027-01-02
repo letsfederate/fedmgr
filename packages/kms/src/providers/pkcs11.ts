@@ -7,9 +7,18 @@
  *
  * Key policy:
  *   - Private key material never leaves the HSM.
- *   - signJwt() submits the raw ECDSA signature operation to the token;
- *     the digest is computed by the HSM.
- *   - jwks() exports only public key coordinates from the token.
+ *   - signJwt() submits the signature operation to the token.
+ *   - jwks() exports only public key material from the token.
+ *
+ * Algorithms (derived from the token key, never from config alone):
+ *   - EC P-256 key (CKK_EC)      → ES256 via CKM_ECDSA over SHA-256(input).
+ *   - ML-DSA key (CKK_ML_DSA)    → ML-DSA-44/65/87 by CKA_PARAMETER_SET, via
+ *     CKM_ML_DSA (pure ML-DSA, empty context) over the raw signing input — no
+ *     caller-side hashing, which is what JOSE ML-DSA (RFC 9964) specifies.
+ *     Needs a PKCS#11 3.2 token, e.g. SoftHSMv2 >= 2.7 built --enable-mldsa
+ *     against OpenSSL >= 3.5. Public key = CKA_VALUE (raw FIPS 204 encoding).
+ *   `Pkcs11Config.algorithm`, if set, is an assertion: a mismatch with the
+ *   token key fails closed instead of signing with an unexpected algorithm.
  *
  * ECDSA signature format:
  *   PKCS#11 C_Sign with CKM_ECDSA returns a DER-encoded ASN.1 SEQUENCE
@@ -31,16 +40,38 @@
  *   gated behind the SOFTHSM2_MODULE env var and will be skipped in CI.
  */
 
-import {
-  SignJWT,
-  importJWK,
-  exportJWK,
-  type CryptoKey,
-  type JWK,
-  type JWTPayload,
-} from "jose";
+import { importJWK, type JWK, type JWTPayload } from "jose";
 import { createHash } from "node:crypto";
 import type { KeyProvider } from "../index.js";
+import { assertSigningAlgAllowed, type CryptoProfile } from "../crypto-profile.js";
+
+/** Algorithms this provider can drive on a token key. */
+export type Pkcs11Alg = "ES256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87";
+
+// PKCS#11 3.2 constants (pkcs11js 2.1.x has no named constants for ML-DSA).
+const CKA_KEY_TYPE = 0x100;
+const CKA_VALUE = 0x11;
+const CKA_PARAMETER_SET = 0x61d;
+const CKK_EC = 0x3;
+const CKK_ML_DSA = 0x4a;
+const CKM_ML_DSA = 0x1d;
+const ML_DSA_PARAMETER_SETS: Record<number, Pkcs11Alg> = {
+  1: "ML-DSA-44", // CKP_ML_DSA_44
+  2: "ML-DSA-65", // CKP_ML_DSA_65
+  3: "ML-DSA-87", // CKP_ML_DSA_87
+};
+/** FIPS 204 sizes — sanity checks on what the token returns. */
+const ML_DSA_SIZES: Record<string, { pub: number; sig: number }> = {
+  "ML-DSA-44": { pub: 1312, sig: 2420 },
+  "ML-DSA-65": { pub: 1952, sig: 3309 },
+  "ML-DSA-87": { pub: 2592, sig: 4627 },
+};
+
+/** Read a CK_ULONG attribute (little-endian on every platform pkcs11js ships). */
+function readUlong(buf: Buffer): number {
+  if (buf.length >= 8) return Number(buf.readBigUInt64LE(0));
+  return buf.readUInt32LE(0);
+}
 
 // ---------------------------------------------------------------------------
 // Config
@@ -53,8 +84,15 @@ export type Pkcs11Config = {
   slot?: number;
   /** User PIN for the token. */
   pin: string;
-  /** CKA_LABEL of the EC signing key to use. */
+  /** CKA_LABEL of the signing key pair to use (EC P-256 or ML-DSA). */
   keyLabel: string;
+  /**
+   * Optional assertion of the expected algorithm. The real alg is read from
+   * the token key; if this is set and differs, the provider refuses to sign.
+   */
+  algorithm?: Pkcs11Alg;
+  /** Crypto profile override (default: FEDMGR_CRYPTO_PROFILE, else pqc). */
+  cryptoProfile?: CryptoProfile;
   /** Stable key identifier returned by kid() and used as the JWK kid. */
   kid?: string;
 };
@@ -118,6 +156,7 @@ export class Pkcs11Provider implements KeyProvider {
   private _session: unknown;
   private _cachedKid: string | undefined;
   private _cachedJwk: JWK | undefined;
+  private _alg: Pkcs11Alg | undefined;
 
   constructor(config: Pkcs11Config) {
     this.cfg = config;
@@ -143,42 +182,54 @@ export class Pkcs11Provider implements KeyProvider {
     return { keys: [{ ...jwk, kid: await this.kid() }] };
   }
 
+  /** The JWS alg this provider signs with (read from the token key). */
+  async alg(): Promise<Pkcs11Alg> {
+    await this._getPublicJwk();
+    return this._alg!;
+  }
+
   async signJwt(
     payload: JWTPayload,
     additionalHeader: Record<string, unknown> = {}
   ): Promise<string> {
-    // Get the public JWK so we can reconstruct a CryptoKey for SignJWT header building.
-    // The actual signing operation uses the HSM private key via C_Sign.
-    // ES256 is fixed in this provider: it drives a P-256 hardware key and
-    // hashes SHA-256 itself — the alg is a property of the HSM key, not config.
+    // The alg is a property of the HSM key, not config: _getPublicJwk() reads
+    // CKA_KEY_TYPE / CKA_PARAMETER_SET and fails closed on anything else.
     const pubJwk = await this._getPublicJwk();
-    const pubKey = (await importJWK(pubJwk, "ES256")) as CryptoKey;
+    const alg = this._alg!;
+    assertSigningAlgAllowed(alg, this.cfg.cryptoProfile, "Pkcs11Provider");
 
-    // We need to use jose's SignJWT for header/payload assembly but replace
-    // the actual sign operation. Since jose's SignJWT.sign() is not easily
-    // interceptable, we assemble the signing input manually, call C_Sign,
-    // and then reconstruct the compact JWS.
+    // jose's SignJWT.sign() is not interceptable, so we assemble the signing
+    // input manually, call C_Sign, and reconstruct the compact JWS. `alg` is
+    // spread LAST so a caller-supplied header can never relabel the signature.
     const header = {
-      alg: "ES256",
       kid: await this.kid(),
       ...additionalHeader,
+      alg,
     };
 
     const headerB64 = base64url(JSON.stringify(header));
     const payloadB64 = base64url(JSON.stringify(payload));
     const signingInput = `${headerB64}.${payloadB64}`;
 
-    // PKCS#11 CKM_ECDSA signs the *hash* of the message (not the message itself).
-    // Pre-compute SHA-256 of the signing input for JWS ES256 (RFC 7518 §3.4).
-    // Output from CKM_ECDSA is raw R||S (32 bytes each = 64 bytes for P-256).
-    const hash = createHash("sha256").update(signingInput).digest();
-    const rawSig = await this._pkcs11Sign(hash);
-    const sigB64 = rawSig.toString("base64url");
+    let rawSig: Buffer;
+    if (alg === "ES256") {
+      // PKCS#11 CKM_ECDSA signs the *hash* of the message (not the message
+      // itself). Pre-compute SHA-256 of the signing input (RFC 7518 §3.4).
+      // Output from CKM_ECDSA is raw R||S (32 bytes each = 64 bytes for P-256).
+      const hash = createHash("sha256").update(signingInput).digest();
+      rawSig = await this._pkcs11Sign(hash, 0x00001041 /* CKM_ECDSA */, 128);
+      // Sanity: the public key must import as ES256.
+      await importJWK(pubJwk, "ES256");
+    } else {
+      // Pure ML-DSA: the token signs the message itself (empty context).
+      rawSig = await this._pkcs11Sign(Buffer.from(signingInput), CKM_ML_DSA, 8192);
+      const want = ML_DSA_SIZES[alg]!.sig;
+      if (rawSig.length !== want) {
+        throw new Error(`Pkcs11Provider: ${alg} signature is ${rawSig.length} bytes, expected ${want}`);
+      }
+    }
 
-    // Suppress unused variable
-    void pubKey;
-
-    return `${signingInput}.${sigB64}`;
+    return `${signingInput}.${rawSig.toString("base64url")}`;
   }
 
   // -------------------------------------------------------------------------
@@ -253,7 +304,7 @@ export class Pkcs11Provider implements KeyProvider {
     if (this._cachedJwk) return this._cachedJwk;
     await this._initPkcs11();
 
-    // Find the EC public key object with the configured label
+    // Find the public key object with the configured label
     const p11 = this._pkcs11 as {
       C_FindObjectsInit(session: unknown, template: unknown[]): void;
       C_FindObjects(session: unknown, max: number): unknown[];
@@ -281,33 +332,64 @@ export class Pkcs11Provider implements KeyProvider {
       );
     }
 
-    const attrs = p11.C_GetAttributeValue(this._session, objs[0], [
-      { type: CKA_EC_POINT },
-      { type: CKA_EC_PARAMS },
+    const [{ value: keyTypeBuf }] = p11.C_GetAttributeValue(this._session, objs[0], [
+      { type: CKA_KEY_TYPE },
     ]) as Array<{ value: Buffer }>;
+    const keyType = readUlong(keyTypeBuf);
 
-    // EC_POINT is DER-encoded OCTET STRING wrapping the uncompressed point (04 || X || Y)
-    // EC_PARAMS is the OID for the curve (P-256: 1.2.840.10045.3.1.7)
-    const ecPointDer = attrs[0].value;
-    // Strip the outer OCTET STRING tag (04) and length byte if present
-    let point = ecPointDer;
-    if (point[0] === 0x04 && point[1] === 0x41) {
-      // OCTET STRING length prefix
-      point = point.subarray(2);
-    }
-    // point should now be: 0x04 || X (32 bytes) || Y (32 bytes)
-    if (point[0] !== 0x04 || point.length !== 65) {
-      throw new Error("Pkcs11Provider: unexpected EC point format");
-    }
-    const x = point.subarray(1, 33).toString("base64url");
-    const y = point.subarray(33, 65).toString("base64url");
+    let jwk: JWK;
+    let alg: Pkcs11Alg;
+    if (keyType === CKK_ML_DSA) {
+      const [{ value: pub }, { value: psBuf }] = p11.C_GetAttributeValue(this._session, objs[0], [
+        { type: CKA_VALUE },
+        { type: CKA_PARAMETER_SET },
+      ]) as Array<{ value: Buffer }>;
+      const ps = readUlong(psBuf);
+      const mldsa = ML_DSA_PARAMETER_SETS[ps];
+      if (!mldsa) throw new Error(`Pkcs11Provider: unknown ML-DSA parameter set ${ps}`);
+      if (pub.length !== ML_DSA_SIZES[mldsa]!.pub) {
+        throw new Error(`Pkcs11Provider: ${mldsa} public key is ${pub.length} bytes, expected ${ML_DSA_SIZES[mldsa]!.pub}`);
+      }
+      alg = mldsa;
+      jwk = { kty: "AKP", alg, pub: pub.toString("base64url"), use: "sig" };
+    } else if (keyType === CKK_EC) {
+      const attrs = p11.C_GetAttributeValue(this._session, objs[0], [
+        { type: CKA_EC_POINT },
+        { type: CKA_EC_PARAMS },
+      ]) as Array<{ value: Buffer }>;
 
-    const jwk: JWK = { kty: "EC", crv: "P-256", x, y, use: "sig", alg: "ES256" };
+      // EC_POINT is DER-encoded OCTET STRING wrapping the uncompressed point (04 || X || Y)
+      // EC_PARAMS is the OID for the curve (P-256: 1.2.840.10045.3.1.7)
+      const ecPointDer = attrs[0].value;
+      // Strip the outer OCTET STRING tag (04) and length byte if present
+      let point = ecPointDer;
+      if (point[0] === 0x04 && point[1] === 0x41) {
+        // OCTET STRING length prefix
+        point = point.subarray(2);
+      }
+      // point should now be: 0x04 || X (32 bytes) || Y (32 bytes)
+      if (point[0] !== 0x04 || point.length !== 65) {
+        throw new Error("Pkcs11Provider: unexpected EC point format (only P-256 is supported)");
+      }
+      const x = point.subarray(1, 33).toString("base64url");
+      const y = point.subarray(33, 65).toString("base64url");
+      alg = "ES256";
+      jwk = { kty: "EC", crv: "P-256", x, y, use: "sig", alg };
+    } else {
+      throw new Error(`Pkcs11Provider: unsupported key type 0x${keyType.toString(16)} for '${this.cfg.keyLabel}' (EC P-256 or ML-DSA only)`);
+    }
+
+    if (this.cfg.algorithm && this.cfg.algorithm !== alg) {
+      throw new Error(
+        `Pkcs11Provider: configured algorithm ${this.cfg.algorithm} does not match token key '${this.cfg.keyLabel}' (${alg})`
+      );
+    }
+    this._alg = alg;
     this._cachedJwk = jwk;
     return jwk;
   }
 
-  private async _pkcs11Sign(data: Buffer): Promise<Buffer> {
+  private async _pkcs11Sign(data: Buffer, mechanism: number, maxSigBytes: number): Promise<Buffer> {
     await this._initPkcs11();
 
     const p11 = this._pkcs11 as {
@@ -337,14 +419,12 @@ export class Pkcs11Provider implements KeyProvider {
       );
     }
 
-    // CKM_ECDSA (0x1041): raw ECDSA — caller must pre-hash the message.
-    // signJwt() passes SHA-256(signingInput), giving us ES256 semantics.
-    // Output is raw R||S (32 bytes each for P-256 = 64 bytes total).
-    const CKM_ECDSA = 0x00001041;
-    p11.C_SignInit(this._session, { mechanism: CKM_ECDSA }, objs[0]);
+    // CKM_ECDSA (0x1041): raw ECDSA — caller pre-hashes (ES256 semantics),
+    // output raw R||S. CKM_ML_DSA (0x1D): pure ML-DSA over the message.
+    p11.C_SignInit(this._session, { mechanism }, objs[0]);
     // pkcs11js C_Sign(session, data, outputBuffer): returns a slice of
     // outputBuffer containing exactly the signature bytes.
-    return p11.C_Sign(this._session, data, Buffer.allocUnsafe(128));
+    return p11.C_Sign(this._session, data, Buffer.allocUnsafe(maxSigBytes));
   }
 }
 

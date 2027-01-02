@@ -10,13 +10,13 @@
     "serve": "node tools/serve.mjs"
   },
   "dependencies": {
-    "@ruvector/rvf-wasm": "^0.1.7"
+    "@ruvector/rvf-wasm": "^0.1.13"
   },
   "devDependencies": {
     "@letsfederate/fedvec": "0.0.1"
   },
   "engines": {
-    "node": ">=24.0.0 <27.0.0"
+    "node": ">=24.7.0 <27.0.0"
   },
   "license": "Apache-2.0"
 }

@@ -1,3 +1,7 @@
+// Classic (EC/RS256) fixtures: opt into the `transition` crypto profile.
+// The default `pqc` profile refuses classic keys (see crypto-profile tests).
+process.env.FEDMGR_CRYPTO_PROFILE ??= "transition";
+
 /**
  * oci verify-trustmark helpers — the supply-chain fix. A cosign signature that
  * "accepts any signer" is theater; and a verified signature that isn't bound to

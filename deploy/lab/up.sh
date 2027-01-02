@@ -4,6 +4,10 @@
 # Generates EC P-521 keys (ES512, encrypted at rest) if missing — no host `step` CLI
 # needed (uses the smallstep/step-cli image) — then builds and starts the lab
 # and waits for health. Idempotent: safe to re-run.
+# Crypto profile: these EC keys mean the lab runs FEDMGR_CRYPTO_PROFILE=transition
+# (set in docker-compose.yml). To run it as pqc, mint ML-DSA keys with
+# `node packages/fedmgr/dist/bin.js keys init softkms --dir <dir> --name ta|tmi`
+# and set FEDMGR_CRYPTO_PROFILE=pqc (not yet verified end to end in the lab).
 set -euo pipefail
 cd "$(dirname "$0")/../.."   # repo root
 COMPOSE="deploy/lab/docker-compose.yml"

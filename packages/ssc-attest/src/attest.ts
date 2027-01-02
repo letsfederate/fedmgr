@@ -10,22 +10,41 @@
  * before issuing an artifact-bound trust mark, and refuses when the gate did not
  * pass or the digest does not match.
  */
-import { jwtVerify, importJWK, decodeJwt, type JWK } from "jose";
+import { jwtVerify, importJWK, decodeJwt, decodeProtectedHeader, type JWK } from "jose";
 
 /**
- * Supported JWS algs for SSC attestation keys (EC family only). Mirrors
- * SUPPORTED_JWS_ALGS in @letsfederate/kms — kept local so this package stays
- * dependency-free. Alg is derived from the pinned key, never the JWS header.
+ * Supported JWS algs for SSC attestation keys: the EC family plus pure ML-DSA
+ * (RFC 9964, JWK kty "AKP"). Mirrors SUPPORTED_JWS_ALGS in @letsfederate/kms —
+ * kept local so this package stays dependency-free. Alg is derived from the
+ * pinned key, never the JWS header.
  */
-const SUPPORTED_JWS_ALGS = ["ES256", "ES384", "ES512"];
+const SUPPORTED_JWS_ALGS = ["ES256", "ES384", "ES512", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
 const EC_CRV_TO_ALG: Record<string, string> = {
   "P-256": "ES256",
   "P-384": "ES384",
   "P-521": "ES512",
 };
+/**
+ * Algs accepted under FEDMGR_CRYPTO_PROFILE (mirrors @letsfederate/kms):
+ * pqc (default) → ML-DSA only, transition → all, legacy → EC only. Unknown
+ * values throw rather than downgrade.
+ */
+function profileAlgs(): string[] {
+  const raw = process.env["FEDMGR_CRYPTO_PROFILE"];
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "" || v === "pqc") return SUPPORTED_JWS_ALGS.filter((a) => a.startsWith("ML-DSA-"));
+  if (v === "transition") return SUPPORTED_JWS_ALGS;
+  if (v === "legacy") return SUPPORTED_JWS_ALGS.filter((a) => a.startsWith("ES"));
+  throw new Error(`FEDMGR_CRYPTO_PROFILE="${raw}" is not a crypto profile (use pqc, transition, legacy)`);
+}
 function algForJwk(jwk: JWK): string | undefined {
-  if (jwk.alg) return SUPPORTED_JWS_ALGS.includes(jwk.alg) ? jwk.alg : undefined;
-  return jwk.kty === "EC" && jwk.crv ? EC_CRV_TO_ALG[jwk.crv] : undefined;
+  if (jwk.alg) {
+    if (!profileAlgs().includes(jwk.alg)) return undefined;
+    const wantKty = jwk.alg.startsWith("ML-DSA-") ? "AKP" : "EC";
+    return jwk.kty === wantKty ? jwk.alg : undefined;
+  }
+  const alg = jwk.kty === "EC" && jwk.crv ? EC_CRV_TO_ALG[jwk.crv] : undefined;
+  return alg && profileAlgs().includes(alg) ? alg : undefined;
 }
 
 export const SSC_STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
@@ -200,14 +219,22 @@ export async function verifySscStatementJws(
   const keys = opts.publicJwks?.keys ?? [];
   if (keys.length === 0) return { ok: false, reasons: ["no SSC signer keys pinned"], passed: false };
 
+  let headerAlg: string | undefined;
+  try {
+    headerAlg = String(decodeProtectedHeader(jws).alg);
+  } catch {
+    return { ok: false, reasons: ["SSC statement rejected: malformed JWS header"], passed: false };
+  }
   let payload: Record<string, unknown> | null = null;
   let sawMismatch = false;
   for (const jwk of keys) {
     try {
       const alg = algForJwk(jwk);
-      if (!alg) continue; // pinned key outside the supported EC family
+      if (!alg || alg !== headerAlg) continue; // not a verifier for this signature
       const key = await importJWK(jwk, alg);
-      const res = await jwtVerify(jws, key, { algorithms: SUPPORTED_JWS_ALGS, typ: SSC_JWT_TYP });
+      // Constrain to THIS key's alg so a mixed EC + ML-DSA pin set is tried
+      // key by key instead of failing on the first key-type mismatch.
+      const res = await jwtVerify(jws, key, { algorithms: [alg], typ: SSC_JWT_TYP });
       payload = res.payload as Record<string, unknown>;
       break;
     } catch (err) {

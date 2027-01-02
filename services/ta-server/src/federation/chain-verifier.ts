@@ -21,8 +21,8 @@
  * extracted into its own package in a future increment.
  */
 
-import { jwtVerify, decodeJwt, importJWK, type CryptoKey, type JWK, type JWTPayload } from "jose";
-import { jwsAlgForJwk, SUPPORTED_JWS_ALGS } from "@letsfederate/kms";
+import { jwtVerify, decodeJwt, decodeProtectedHeader, importJWK, type CryptoKey, type JWK, type JWTPayload } from "jose";
+import { jwsAlgForJwk, acceptedJwsAlgs } from "@letsfederate/kms";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -136,8 +136,8 @@ export async function verifyTrustChain(
         // TA is already in the chain via a subordinate statement from the previous hop.
         // Just verify its self-signature here as a final sanity check.
         try {
-          const taKey = await importFirstKey(taJwksKeys);
-          await jwtVerify(currentSelfJwt, taKey, { clockTolerance, algorithms: [...SUPPORTED_JWS_ALGS] });
+          const taKey = await importKeyFor(taJwksKeys, currentSelfJwt);
+          await jwtVerify(currentSelfJwt, taKey, { clockTolerance, algorithms: acceptedJwsAlgs() });
         } catch (err: unknown) {
           return {
             ok: false,
@@ -175,13 +175,12 @@ export async function verifyTrustChain(
     if (!authorityJwksKeys || authorityJwksKeys.length === 0) {
       return { ok: false, error: `Authority ${authorityId} has no JWKS`, chain };
     }
-    const authorityKey = await importFirstKey(authorityJwksKeys);
 
     // -----------------------------------------------------------------------
     // Verify authority's own self-signed statement (signature check)
     // -----------------------------------------------------------------------
     try {
-      await jwtVerify(authoritySelfJwt, authorityKey, { clockTolerance, algorithms: [...SUPPORTED_JWS_ALGS] });
+      await jwtVerify(authoritySelfJwt, await importKeyFor(authorityJwksKeys, authoritySelfJwt), { clockTolerance, algorithms: acceptedJwsAlgs() });
     } catch (err: unknown) {
       return {
         ok: false,
@@ -229,7 +228,7 @@ export async function verifyTrustChain(
     // Verify the subordinate statement using the authority's JWKS
     // -----------------------------------------------------------------------
     try {
-      await jwtVerify(subStmtJwt, authorityKey, { clockTolerance, algorithms: [...SUPPORTED_JWS_ALGS] });
+      await jwtVerify(subStmtJwt, await importKeyFor(authorityJwksKeys, subStmtJwt), { clockTolerance, algorithms: acceptedJwsAlgs() });
     } catch (err: unknown) {
       return {
         ok: false,
@@ -266,17 +265,29 @@ export async function verifyTrustChain(
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function importFirstKey(keys: JWK[]): Promise<CryptoKey> {
-  let lastErr: Error | undefined;
+/**
+ * Pick the key that can verify `jws`: its alg (derived from the key, never the
+ * header alone) must equal the JWS header alg, preferring a matching kid. A
+ * hybrid key set (EC + ML-DSA) therefore verifies either signature whatever
+ * the key order — the old first-importable-key rule broke on that.
+ */
+async function importKeyFor(keys: JWK[], jws: string): Promise<CryptoKey> {
+  let header: { alg?: string; kid?: string };
+  try {
+    header = decodeProtectedHeader(jws) as { alg?: string; kid?: string };
+  } catch {
+    throw new Error("malformed JWS header");
+  }
+  const candidates: Array<{ key: JWK; alg: string }> = [];
   for (const key of keys) {
     try {
-      // jwsAlgForJwk throws for keys outside the supported EC family, which
-      // moves us on to the next candidate rather than importing a key we
-      // would never accept at verification time.
-      return (await importJWK(key, jwsAlgForJwk(key))) as CryptoKey;
-    } catch (err: unknown) {
-      lastErr = err as Error;
+      const alg = jwsAlgForJwk(key);
+      if (alg === header.alg) candidates.push({ key, alg });
+    } catch {
+      /* key outside the supported set — never a verifier */
     }
   }
-  throw lastErr ?? new Error("No importable key found in JWKS");
+  const pick = candidates.find((c) => header.kid && c.key.kid === header.kid) ?? candidates[0];
+  if (!pick) throw new Error(`no ${String(header.alg)} key in JWKS`);
+  return (await importJWK(pick.key, pick.alg)) as CryptoKey;
 }

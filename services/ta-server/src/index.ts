@@ -52,7 +52,7 @@
  */
 
 import express, { type Request, type Response } from "express";
-import { SoftKmsProvider, trustPolicyFromEnv } from "@letsfederate/kms";
+import { SoftKmsProvider, trustPolicyFromEnv, toPublicJwk } from "@letsfederate/kms";
 import {
   signSubordinateStatement,
   isIntermediate,
@@ -72,13 +72,8 @@ import path from "node:path";
 import type { JWK } from "jose";
 import { asyncHandler } from "./utils/async-handler.js";
 
-// Strip private key material from JWK (defense-in-depth for bootstrap JWKS)
-const PRIVATE_JWK_FIELDS = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
-function stripJwkPrivateFields(jwk: JWK): JWK {
-  const pub = { ...jwk };
-  for (const f of PRIVATE_JWK_FIELDS) delete (pub as Record<string, unknown>)[f];
-  return pub;
-}
+// Public-only projection (allowlist) for the bootstrap JWKS: see @letsfederate/kms toPublicJwk.
+const stripJwkPrivateFields = (jwk: JWK): JWK => toPublicJwk(jwk);
 
 // ---------------------------------------------------------------------------
 // Config

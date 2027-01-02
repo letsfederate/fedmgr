@@ -1,6 +1,6 @@
 # Testing
 
-How fedmgr is tested, how to run each layer, and what "green" means. Last refreshed 2026-12-08, on Node 24.
+How fedmgr is tested, how to run each layer, and what "green" means. Last refreshed 2026-12-25, on Node 24.
 
 ## 1. The layers
 
@@ -9,10 +9,19 @@ How fedmgr is tested, how to run each layer, and what "green" means. Last refres
 | **Structure guards** | Repo shape: workspaces, no package depends on a service, Dockerfiles in SSC reach, durable lab state, no tracked private keys | `npm run test:structure` | Node |
 | **Package tests** | Each workspace's unit and in-process integration tests (`node:test`) | `npm test` | Node |
 | **HSM tests** | `Pkcs11Provider` against a real PKCS#11 token | `npm run test:hsm -w @letsfederate/kms` | SoftHSM2 + `pkcs11js` (§4) |
+| **HSM ML-DSA tests** | `Pkcs11Provider` with ML-DSA-44/65/87 keys on a PKCS#11 3.2 token, plus an HSM-held PQC chain through oidf-verify | `npm run test:hsm:mldsa -w @letsfederate/kms` | SoftHSMv2 >= 2.7 built `--enable-mldsa` (see `docs/design/pqc-trust-anchors.md`) |
 | **Lab durability** | TA state survives `down` → `up` with real containers | `deploy/lab/verify-durability.sh` | Docker |
 | **Supply-chain scan** | SSC gate: secrets, deps, IaC, Dockerfiles, SBOM | `npm run scan` | scanners (`SSC/scripts/install-sectools.sh`) |
 
-`npm test` is the gate: CI runs it on Node 22, 24 and 26 (`.github/workflows/ci.yml`). The other layers are run by
+`npm test` is the gate: CI runs the same tests on Node 24 and 26 (`.github/workflows/ci.yml`; Node 22 was dropped because
+the default `pqc` crypto profile needs WebCrypto ML-DSA), through `scripts/ci/test-report.sh`, which writes a spec log
+and JUnit XML per workspace. CI also runs the **HSM** and **HSM ML-DSA** layers in their own job, on SoftHSM built
+with ML-DSA (`scripts/ci/build-softhsm-mldsa.sh`, cached), and fails unless exactly 13 HSM tests run with 0
+skips and 0 failures.
+
+**Evidence of every CI run:** each run's Summary page shows the per-workspace counts, and its artifacts
+(`test-reports-node-24.x`, `test-reports-node-26.x`, `test-reports-hsm`, kept 90 days) hold the JUnit XML and spec logs.
+The other layers are run by hand when the area they cover changes. The other layers are run by
 hand when the area they cover changes.
 
 ## 2. Running the package tests
@@ -39,36 +48,47 @@ node --test --test-reporter=spec --test-reporter-destination=stdout \
 
 The generated files in `test-results/` are gitignored.
 
-## 3. Current status (2026-12-08, Node 24, ha5)
+## 3. Current status (2026-12-28, Node 24.24, branch `feat/mldsa-pqc-anchors`, after the Codex review fixes)
+
+Default crypto profile (`pqc`, `FEDMGR_CRYPTO_PROFILE` unset). Tests with classic EC fixtures opt into `transition`
+on their first line.
 
 | Workspace | Tests | Pass | Skip | Skip reason |
 |---|---:|---:|---:|---|
 | structure guards (`test/`) | 9 | 9 | 0 | |
-| `@letsfederate/fedmgr` | 51 | 50 | 1 | `cosign` not installed |
-| `@letsfederate/fedmgr-mcp` | 37 | 37 | 0 | |
+| `@letsfederate/fedmgr` | 55 | 51 | 4 | `docker`, `syft`, `cosign`, `trivy` not available |
+| `@letsfederate/fedmgr-mcp` | 42 | 42 | 0 | |
 | `@letsfederate/fedvec` | 5 | 5 | 0 | |
-| `@letsfederate/kms` | 35 | 27 | 8 | `SOFTHSM2_MODULE` not set (HSM tests) |
+| `@letsfederate/kms` | 60 | 47 | 13 | `SOFTHSM2_MODULE` (7) / `SOFTHSM2_MLDSA_MODULE` + `PKCS11_MLDSA_PIN` (6) not set |
 | `@letsfederate/obs` | 8 | 8 | 0 | |
-| `@letsfederate/oidf-verify` | 28 | 28 | 0 | |
+| `@letsfederate/oidf-verify` | 52 | 52 | 0 | |
 | `@letsfederate/ssc-attest` | 10 | 10 | 0 | |
-| `@letsfederate/ta-server` | 74 | 74 | 0 | |
+| `@letsfederate/ta-server` | 75 | 75 | 0 | |
 | `@letsfederate/tmi-server` | 18 | 18 | 0 | |
-| `@letsfederate/waypoint` | 30 | 30 | 0 | |
+| `@letsfederate/waypoint` | 35 | 35 | 0 | |
 | `@letsfederate/site` | 26 | 26 | 0 | |
-| **Total** | **331** | **322** | **9** | **0 failures** |
+| **Total** | **395** | **378** | **17** | **0 failures** |
 
-A skip is a guard, not a pass. Each one names the missing tool in its message. Any failure is a regression.
+With SoftHSMv2 2.7 (`--enable-mldsa`, OpenSSL 3.6.5) configured, all 13 HSM tests run and pass, EC and ML-DSA,
+with 0 skips. (Earlier counts of "14 of 15" included an empty placeholder test that only ever skipped; it was
+removed.)
+
+CI runs the HSM layers in a separate job; it does not run the lab or the SSC scan. In a rootless Docker
+environment the `fedmgr` CA ownership test can fail (expected UID 1000, got 65534); that test and `ca.ts` are
+unchanged from `main`, so it is an environment issue, not a PQC regression, and it is not covered here yet.
 
 ## 4. HSM tests (SoftHSM2)
 
-`pkcs11js` is a native addon and is not a declared dependency of `@letsfederate/kms`. Without it, and without
-`SOFTHSM2_MODULE`, the 8 HSM tests skip and everything else runs.
+`pkcs11js` is a native addon and a dependency of `@letsfederate/kms`; it needs a C toolchain to build. Without
+`SOFTHSM2_MODULE` (EC tests) or `SOFTHSM2_MLDSA_MODULE` plus `PKCS11_MLDSA_PIN` (ML-DSA tests), the 13 HSM tests
+skip locally and everything else runs. In CI the HSM job checks the JUnit report and requires exactly 13 executed,
+0 failed and 0 skipped (`scripts/ci/check-junit.mjs`).
 
 One-time setup (Debian/Ubuntu):
 
 ```bash
 sudo apt-get install -y softhsm2 opensc
-npm install --no-save pkcs11js -w @letsfederate/kms      # needs a C toolchain
+npm rebuild pkcs11js --foreground-scripts                # needs a C toolchain
 
 mkdir -p ~/.softhsm2/tokens
 printf 'directories.tokendir = %s\nobjectstore.backend = file\n' ~/.softhsm2/tokens > ~/.softhsm2/softhsm2.conf
@@ -132,8 +152,25 @@ deploy/lab/verify-durability.sh          # exit 0 = the TA db survived down → 
 
 `.github/workflows/ci.yml` runs on pushes to `main`, `feat/**` and `fix/**`, and on PRs to `main`:
 
-- **Package tests:** `npm ci`, build, then `npm test` on Node 22, 24 and 26.
-- **TypeScript type-check:** build on Node 22.
+- **Package tests:** `npm ci`, build, then every workspace on Node 24 and 26 via
+  `scripts/ci/test-report.sh`. JUnit and spec reports are kept as the
+  `test-reports-node-*` artifacts for 90 days, and the run summary shows counts per workspace.
+- **HSM tests:** builds OpenSSL 3.6 and SoftHSM2 with ML-DSA (cached), creates a token,
+  and runs the EC and ML-DSA PKCS#11 tests. The job fails unless the JUnit report shows exactly 13 executed,
+  0 failed and 0 skipped.
+  Reports: `test-reports-hsm`.
+- **Codex check (read-only):** after both test jobs, OpenAI's Codex reads the diff
+  against `main` and this run's test reports, and checks them against the
+  "Code Review Rules" in `AGENTS.md` (prompt: `.github/codex/verify-prompt.md`).
+  It cannot edit files or reach the network. Its verdict goes to the run summary
+  and the `codex-verdict` artifact, and the job fails unless the verdict is `PASS`.
+  It is skipped, with a notice, until the `OPENAI_API_KEY` repository secret exists,
+  and it never runs for PRs from forks. Each run uses paid OpenAI API credit.
+  For a one-off check of a single claim, fill in `.github/codex/one-off-prompt.md`
+  and run `codex exec - < .github/codex/one-off-prompt.md` from a checkout (read-only by default).
+  For a full independent pass on the branch, use `.github/codex/release-pass-prompt.md`
+  (`codex exec --sandbox workspace-write - < .github/codex/release-pass-prompt.md` so it can run the tests).
+- **TypeScript type-check:** build on Node 24.
 - **SBOM:** generated on `main` only, after the package tests pass.
 
 Container builds, the SSC scan and releases have their own workflows (`containers.yml`, `daily-scan.yml`,

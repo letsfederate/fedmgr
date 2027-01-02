@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPair, SignJWT } from "jose";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { makeOAuthEdge } from "../dist/oauth-edge.js";
+import { makeOAuthEdge, OAUTH_DEFAULT_ALGS, parseOAuthAlgs } from "../dist/oauth-edge.js";
 
 const ISS = "https://idp.example", AUD = "https://waypoint.example";
 let priv, pub;
@@ -78,4 +78,28 @@ test("malformed / invalid tokens reject as InvalidTokenError (=> 401, not 500)",
       `expected InvalidTokenError for token: ${t.slice(0, 12)}…`,
     );
   }
+});
+
+// ── Codex review (Dec 28): the OAuth edge has its own explicit alg allowlist ──
+
+test("HS256 token is refused even when the key is a shared secret", async () => {
+  const secret = new TextEncoder().encode("0123456789abcdef0123456789abcdef");
+  const now = Math.floor(Date.now() / 1000);
+  const t = await new SignJWT({}).setProtectedHeader({ alg: "HS256" })
+    .setIssuer(ISS).setAudience(AUD).setSubject("u").setIssuedAt(now).setExpirationTime(now + 60).sign(secret);
+  const v = makeOAuthEdge({ issuer: ISS, audience: AUD, key: secret });
+  await assert.rejects(() => v.verifyAccessToken(t), InvalidTokenError);
+});
+test("a narrowed allowlist refuses an ES256 token", async () => {
+  await keys();
+  const v = makeOAuthEdge({ issuer: ISS, audience: AUD, key: pub, algorithms: ["ML-DSA-65"] });
+  const t = await mint();
+  await assert.rejects(() => v.verifyAccessToken(t), InvalidTokenError);
+});
+test("parseOAuthAlgs: default is asymmetric only; none and HMAC are rejected", () => {
+  assert.deepEqual(parseOAuthAlgs(undefined), OAUTH_DEFAULT_ALGS);
+  assert.ok(!OAUTH_DEFAULT_ALGS.some((a) => a === "none" || a.startsWith("HS")));
+  assert.deepEqual(parseOAuthAlgs("ES256, ML-DSA-65"), ["ES256", "ML-DSA-65"]);
+  assert.throws(() => parseOAuthAlgs("none"));
+  assert.throws(() => parseOAuthAlgs("HS256"));
 });

@@ -18,7 +18,7 @@ import {
   calculateJwkThumbprint,
   type JWK,
 } from "jose";
-import { jwsAlgForJwk } from "@letsfederate/kms";
+import { jwsAlgForJwk, defaultSigningAlg, toPublicJwk } from "@letsfederate/kms";
 
 export interface LeafKeypair {
   publicJwk: JWK;
@@ -26,14 +26,18 @@ export interface LeafKeypair {
 }
 
 /**
- * Default JWS alg for freshly minted leaf keys. ES512 (P-521) matches the
- * go-oidfed/lighthouse default; existing ES256 keys keep working because
+ * Default JWS alg for freshly minted leaf keys: follows the crypto profile
+ * (FEDMGR_CRYPTO_PROFILE) — ML-DSA-65 under the default `pqc` profile and
+ * `transition`, ES512 (P-521, the go-oidfed/lighthouse default) under
+ * `legacy`. Existing keys keep working within their profile because
  * signing/verification derive the alg from the key itself.
  */
-export const DEFAULT_LEAF_ALG = "ES512";
+export function defaultLeafAlg(): string {
+  return defaultSigningAlg();
+}
 
-/** Mint a fresh leaf keypair (default ES512) with a stable thumbprint kid. */
-export async function mintLeafKeypair(alg: string = DEFAULT_LEAF_ALG): Promise<LeafKeypair> {
+/** Mint a fresh leaf keypair (default alg from the crypto profile) with a stable thumbprint kid. */
+export async function mintLeafKeypair(alg: string = defaultLeafAlg()): Promise<LeafKeypair> {
   const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
   const publicJwk = await exportJWK(publicKey);
   publicJwk.alg = alg;
@@ -101,7 +105,7 @@ export async function buildLeafEntityConfig(opts: LeafEntityConfigOptions): Prom
     sub: opts.entityId,
     iat: now,
     exp: now + ttl,
-    jwks: { keys: [opts.publicJwk] },
+    jwks: { keys: [toPublicJwk(opts.publicJwk)] },
     authority_hints: opts.authorityHints,
     metadata,
   };

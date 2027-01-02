@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Trust Anchor Server — multi-stage build (mirrors Dockerfile.tmi-server)
 
-FROM node:22-slim AS builder
+FROM node:24-slim AS builder
 
 WORKDIR /build
 
@@ -24,7 +24,7 @@ COPY packages/fedvec/   packages/fedvec/
 COPY services/ta-server/ services/ta-server/
 
 # ta-server references @letsfederate/fedvec (semantic federation_search), which
-# in turn pulls @ruvector/rvf (native glibc prebuilt — matches node:22-slim) and
+# in turn pulls @ruvector/rvf (native glibc prebuilt — matches node:24-slim) and
 # fastembed. Build kms + fedvec before ta-server so tsc -b's project references
 # resolve.
 RUN npm run build -w @letsfederate/kms
@@ -35,7 +35,7 @@ RUN npm run build -w @letsfederate/ta-server
 # better-sqlite3 binary on some npm versions); prune is safe for that.
 RUN npm prune --production
 
-FROM node:22-slim AS runtime
+FROM node:24-slim AS runtime
 
 RUN addgroup --system ta && adduser --system --ingroup ta ta
 
